@@ -1,0 +1,45 @@
+name: SLAYER AI Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Xcode diagnostics
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Extract SlayerAI
+        run: |
+          unzip -q SlayerAI.zip -d extracted
+          find extracted -name Package.swift
+
+      - name: Build SlayerAI
+        run: |
+          MANIFEST=$(find extracted -name Package.swift -not -path '*/__MACOSX/*' | head -n 1)
+          test -n "$MANIFEST"
+          cd "$(dirname "$MANIFEST")"
+
+          xcodebuild -list -json > schemes.json
+          cat schemes.json
+
+          SCHEME=$(python3 -c 'import json; d=json.load(open("schemes.json")); print((d.get("workspace") or d.get("project") or {})["schemes"][0])')
+
+          xcodebuild \
+            -scheme "$SCHEME" \
+            -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
