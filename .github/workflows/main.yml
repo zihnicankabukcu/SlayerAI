@@ -1,4 +1,4 @@
-name: SLAYER AI Build
+name: SLAYER AI MLX Build
 
 on:
   workflow_dispatch:
@@ -11,27 +11,25 @@ permissions:
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Xcode diagnostics
         run: |
           xcodebuild -version
           swift --version
 
-      - name: Extract SlayerAI
+      - name: Extract SlayerAI MLX
         run: |
-          unzip -q SlayerAI.zip -d extracted
+          unzip -q SlayerAI_MLX.zip -d extracted
           find extracted -name Package.swift
 
-      - name: Build SlayerAI
+      - name: Build SlayerAI MLX
         run: |
-          MANIFEST=$(find extracted -name Package.swift -not -path '*/__MACOSX/*' | head -n 1)
-          test -n "$MANIFEST"
-          cd "$(dirname "$MANIFEST")"
+          cd extracted/SlayerAI.swiftpm
 
           xcodebuild -list -json > schemes.json
           cat schemes.json
