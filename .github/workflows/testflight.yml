@@ -1,0 +1,86 @@
+name: SLAYER AI TestFlight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Extract SlayerAI
+        run: |
+          unzip -q SlayerAI_MLX.zip -d extracted
+
+      - name: Sign and upload to TestFlight
+        env:
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+
+          KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          umask 077
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY_PATH"
+          unset ASC_PRIVATE_KEY
+          trap 'rm -f "$KEY_PATH"' EXIT
+
+          openssl pkey -in "$KEY_PATH" -noout
+
+          cd extracted/SlayerAI.swiftpm
+
+          BUILD_NUMBER=$((100 + GITHUB_RUN_NUMBER * 10 + GITHUB_RUN_ATTEMPT))
+
+          sed -i '' -E "s/bundleVersion: \"[^\"]+\"/bundleVersion: \"$BUILD_NUMBER\"/" Package.swift
+
+          xcodebuild -list -json > "$RUNNER_TEMP/schemes.json"
+
+          SCHEME=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("workspace") or d.get("project"))["schemes"][0])' "$RUNNER_TEMP/schemes.json")
+
+          xcodebuild \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/SlayerAI.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM=Q67D2ZZ94B \
+            CODE_SIGN_STYLE=Automatic \
+            archive
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>upload</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>Q67D2ZZ94B</string>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/SlayerAI.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
