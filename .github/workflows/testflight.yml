@@ -58,6 +58,8 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             DEVELOPMENT_TEAM=Q67D2ZZ94B \
             CODE_SIGN_STYLE=Automatic \
+            CODE_SIGN_IDENTITY=- \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
             archive
 
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<'EOF'
