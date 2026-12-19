@@ -33,7 +33,7 @@ struct RPGDie: Codable, Identifiable {
     var targetActor: String? = nil
     var targetRoll: Int? = nil
     var result: String {
-        guard let threshold else { return "WORLD CATEGORY" }
+        guard let threshold else { return subject.hasPrefix("WORLD DAY") ? "WORLD CATEGORY" : "DISTRIBUTION" }
         if value <= 5 { return "CRITICAL FAILURE" }
         if value >= 96 { return "CRITICAL SUCCESS" }
         return value >= threshold ? "SUCCESS" : "FAILURE"
@@ -84,6 +84,7 @@ struct RPGPending: Codable {
     var attack: RPGAttackPlan? = nil
     var resources: RPGResources? = nil
     var jobs: [RPGIndependentJob]? = nil
+    var initiatives: [RPGActorInitiative]? = nil
 }
 struct RPGReceipt: Codable {
     var id = UUID()
@@ -675,6 +676,7 @@ struct ModelScene: Decodable {
             if s.pending != nil { await resolve(s);return }
             guard s.hp>0 else {throw RPGError.message(s.criticalHealth=="DOWN" ? "YERDE: kritik bekleme düğmesini kullan." : "PERMANENT DEATH — kampanya kapalı.")}
             guard ai.isReady else {throw RPGError.message(ai.readinessHint)}
+            if s.actors == nil {s.actors=RPGWorldLedger.seedActors(disk.masterText); RPGWorldLedger.observeActors(&s)}
             let startScene=opening || !s.opened
             let flow=draft.flowAction ?? ""
             if !flow.isEmpty && (!draft.personal.isEmpty || !draft.parallel.isEmpty || !draft.free.isEmpty || !draft.customOperation.isEmpty || !draft.extraDialogues.isEmpty || draft.finishBlock) {throw RPGError.message("GM modu ile normal karar taslağı karıştı. CLEAR ile temizle; işlem yapılmadı.")}
@@ -793,6 +795,16 @@ struct ModelScene: Decodable {
             s.pending=RPGEngine.prepare(state:s,command:command,minutes:duration,finish:draft.finishBlock && queued.count<=1 && (draft.free.isEmpty || ordered.isEmpty),opening:startScene,gmOnly:gmOnly,check:needCheck,threshold:threshold)
             s.pending?.attack=attack
             s.pending?.jobs=proposedJobs
+            if !combatTurn && !startScene && !gmOnly && duration>0 {
+                let plans=RPGWorldLedger.initiatives(s)
+                s.pending?.initiatives=plans
+                if var prepared=s.pending {
+                    for plan in plans {
+                        prepared.dice.append(RPGDie(id:s.dice.count+prepared.dice.count+1,subject:"NPC INITIATIVE: "+plan.actorID,threshold:nil,value:plan.value,minute:s.minute))
+                    }
+                    s.pending=prepared
+                }
+            }
             if combatTurn {s.pending?.resources=resources}
             if combatTurn {
                 var rng = SystemRandomNumberGenerator()
@@ -1097,6 +1109,7 @@ struct ModelScene: Decodable {
         let related=(s.witnessMemory ?? []).filter{w in cast.contains(w.actor) && terms.contains(where:{RPGCodex.norm(w.text).contains($0)})}.suffix(8)
         let summaries=s.notes.filter{$0.category=="SUMMARY"}.suffix(4).map{"- "+$0.text}.joined(separator:"\n")
         let witnessContext=related.map{"\($0.actor) yalnız kendi tanıklığı: \($0.text)"}.joined(separator:"\n")
+        let initiatives=(p.initiatives ?? []).map{"\($0.actorName): \($0.activity) Sonuç: \($0.value >= $0.threshold ? "başarılı; erişim dahilinde somut adım" : "sonuçsuz; mevcut sınırı dürüstçe anlat")"}.joined(separator:"\n")
         let actorContext=(s.actors ?? []).filter{cast.contains($0.name) && $0.state=="ACTIVE"}.map{"\($0.name): gündem \($0.agenda); sınır \($0.boundary); son durum \($0.activity)"}.joined(separator:"\n")
         let jobContext=((s.jobs ?? [])+(p.jobs ?? [])).map{"\($0.actor): \($0.title) / \($0.status) / hedef zaman \($0.due)"}.suffix(12).joined(separator:"\n")
         let inventory=s.inventory.isEmpty ? "yok" : s.inventory.sorted{$0.key<$1.key}.map{"\($0.key) ×\($0.value)"}.joined(separator:", ")
@@ -1136,7 +1149,7 @@ struct ModelScene: Decodable {
         SAHNEDEKİ KARAKTERLER:
         \(codex.context(for:cast,campaign:s.campaignID).nilIfEmpty ?? cast.joined(separator:", "))
         \(actorContext)
-
+        MOTORUN BAĞIMSIZ NPC NİYETLERİ: \(initiatives)\n        Bu niyetler oyuncunun emri değildir. Sonuçları yalnız doğrulanmış çevre/erişim içinde uygula; gerekli araç yoksa gerekçeyi ve alternatif planı belirt. Oyuncuya görev dayatma.\n
         DURUM: Gün \(s.day), saat \(RPGState.time(s.minute)), \(s.location). Oyuncu HP \(s.hp)/\(s.maxHP)\(s.combat ? ", ÇATIŞMA SÜRÜYOR":""). Envanter: \(inventory). Görünen düşmanlar: \(s.hostiles.isEmpty ? "yok":s.hostiles.joined(separator:", ")).
         \(summaries.isEmpty ? "" : "SON OLAYLAR:\n"+summaries)
         ÖNCEKİ SAHNENİN SONU:

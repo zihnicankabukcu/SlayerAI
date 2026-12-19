@@ -46,11 +46,38 @@ struct RPGActorState: Codable {
     var lastReview:Int? = nil
     var nextReview:Int? = nil
     var activity:String = "UNINTRODUCED"
+    var initiativeCount:Int? = nil
     var trust:Int = 0
     var respect:Int = 0
     var romance:Int = 0
 }
+struct RPGActorInitiative: Codable {
+    var actorID:String
+    var actorName:String
+    var activity:String
+    var check:Int
+    var value:Int
+    var threshold:Int
+}
 enum RPGWorldLedger {
+    // Intent and roll are saved before the model writes. No invented gear, access or orders to the player.
+    static func initiatives(_ s:RPGState) -> [RPGActorInitiative] {
+        let candidates=(s.actors ?? []).filter {
+            $0.state=="ACTIVE" && (s.present ?? []).contains($0.name)
+                && $0.location==s.location && ($0.hp ?? 1)>0
+        }.sorted { a,b in
+            let x=a.initiativeCount ?? 0,y=b.initiativeCount ?? 0
+            return x==y ? a.id<b.id : x<y
+        }
+        return candidates.prefix(2).map { a in
+            let ai=a.id=="N002" || a.id=="N035"
+            let stage=(a.initiativeCount ?? 0)%4
+            let physical=["Kendi güvenliği için görünür çevredeki mevcut ipucunu değerlendir.", "Mevcut kanıt ve kendi uzmanlığıyla bağımsız bir açıklama veya plan geliştir.", "Erişebildiği mevcut araç ya da bilgiyle plana uygun küçük bir somut hazırlık yap.", "Önceki hazırlığı gözden geçir; yeni gerçek kanıt veya uygulanabilir alternatif varsa onu kullan."]
+            let digital=["Sadece erişimi doğrulanmış mevcut veriyi incele.", "Önceki gözlemleri karşılaştır, bir hipotez kur veya belirsizliği açıkla.", "Mevcut bağlantıdan diğer erişilebilir aktörle bilgi karşılaştır.", "Önceki bulgunun güvenilirliğini yeniden değerlendir; yoktan yeni veri yaratma."]
+            return RPGActorInitiative(actorID:a.id,actorName:a.name,activity:(ai ? digital : physical)[stage],check:stage,value:Int.random(in:1...100),threshold:ai ? 35 : 45)
+        }
+    }
+
     static func seedActors(_ master:String) -> [RPGActorState] {
         let lines=master.components(separatedBy:.newlines)
         let profiles=lines.compactMap { line -> (String,Int)? in
@@ -132,6 +159,18 @@ enum RPGWorldLedger {
             s.note("OPERATION","Bağımsız görev · "+jobs[i].actor+" · "+jobs[i].title+" · "+jobs[i].status)
         }
         s.jobs=jobs
+        if var actors=s.actors {
+            for plan in pending.initiatives ?? [] {
+                guard let i=actors.firstIndex(where:{$0.id==plan.actorID && $0.state=="ACTIVE"}) else {continue}
+                actors[i].initiativeCount=(actors[i].initiativeCount ?? 0)+1
+                let success=plan.value>=plan.threshold
+                actors[i].activity=(success ? "Bağımsız eylem: " : "Bağımsız girişim sonuçsuz: ")+plan.activity
+                actors[i].lastReview=s.minute
+                actors[i].nextReview=s.minute+30
+                s.note("NPC KNOWLEDGE",plan.actorName+" · "+actors[i].activity)
+            }
+            s.actors=actors
+        }
         var events=s.worldEvents ?? []
         var sectors=s.sectors ?? seedSectors()
         if sectors.isEmpty {sectors=seedSectors()}
