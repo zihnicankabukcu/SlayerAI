@@ -38,7 +38,7 @@ struct GameView: View {
         }
         .sheet(isPresented: $settingsOpen) { settingsSheet }
         .task {
-            if !restored { restored = true; rpg.restore(); draft = rpg.state?.draft ?? RPGDraft() }
+            if !restored { restored = true; rpg.restore(); draft = rpg.state?.draft ?? RPGDraft(); await ai.refreshCatalogsIfNeeded() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background && rpg.state?.pending == nil && rpg.state != nil && !rpg.busy && draft != rpg.state?.draft { rpg.saveDraft(draft) }

@@ -105,6 +105,13 @@ public struct AIUsage: Codable, Equatable, Sendable {
 
     // MARK: Model listesi
 
+    /// Anahtarı olan ama listesi hiç çekilmemiş sağlayıcılar için açılışta bir kez listeyi çeker.
+    public func refreshCatalogsIfNeeded() async {
+        for p in AIProvider.allCases where hasKey(p) && catalog(for: p).isEmpty {
+            await fetchModels(for: p)
+        }
+    }
+
     public func fetchModels(for p: AIProvider? = nil) async {
         let p = p ?? provider
         let key = AIKeychain.load(p)

@@ -54,7 +54,7 @@ struct ChatView: View {
         }
         .tint(AssistantTheme.accent)
         .preferredColorScheme(.dark)
-        .task { if !loaded { loaded = true; chat.load() } }
+        .task { if !loaded { loaded = true; chat.load(); await ai.refreshCatalogsIfNeeded() } }
     }
 
     private var modelMenu: some View {
