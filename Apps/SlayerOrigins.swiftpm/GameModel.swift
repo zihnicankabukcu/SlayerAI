@@ -782,7 +782,7 @@ struct ModelScene: Decodable {
         var hostiles=(footer["DÜŞMAN"] ?? "").components(separatedBy:",").map{$0.trimmingCharacters(in:.whitespaces)}.filter{$0.count>=2 && !["yok","-"].contains($0.lowercased())}
         if let k=outcome.killed {hostiles.removeAll{$0.localizedCaseInsensitiveContains(k) || k.localizedCaseInsensitiveContains($0)}}
         scene.hostiles=hostiles
-        scene.combatActive=!hostiles.isEmpty
+        scene.combatActive = !hostiles.isEmpty
         for raw in (footer["EŞYA"] ?? "").components(separatedBy:",") {
             let t=raw.trimmingCharacters(in:.whitespaces)
             guard let f=t.first, f=="+" || f=="-" else {continue}
