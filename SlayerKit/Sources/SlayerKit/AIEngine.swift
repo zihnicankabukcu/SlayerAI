@@ -1,0 +1,197 @@
+import Foundation
+import Combine
+
+/// Her uygulamanın kendi seçimleri (sağlayıcı, model, efor) — anahtarlar Keychain'de.
+public struct AIEngineSettings: Codable, Equatable, Sendable {
+    public var provider: AIProvider = .anthropic
+    public var models: [String: String] = [:]          // sağlayıcı → ana model
+    public var utilityModels: [String: String] = [:]   // sağlayıcı → yardımcı model ("" = ana modelle aynı)
+    public var catalog: [String: [String]] = [:]       // sağlayıcı → son çekilen model listesi
+    public var effort = "medium"
+
+    public init() {}
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = (try? c.decode(AIProvider.self, forKey: .provider)) ?? .anthropic
+        models = (try? c.decode([String: String].self, forKey: .models)) ?? [:]
+        utilityModels = (try? c.decode([String: String].self, forKey: .utilityModels)) ?? [:]
+        catalog = (try? c.decode([String: [String]].self, forKey: .catalog)) ?? [:]
+        effort = (try? c.decode(String.self, forKey: .effort)) ?? "medium"
+    }
+}
+
+public struct AIUsage: Codable, Equatable, Sendable {
+    public var month: String = AIUsage.currentMonth
+    public var requests = 0, input = 0, output = 0, cached = 0
+    public static var currentMonth: String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM"
+        return f.string(from: Date())
+    }
+}
+
+@MainActor public final class AIEngine: ObservableObject {
+    @Published public var settings: AIEngineSettings { didSet { save() } }
+    @Published public private(set) var usage: AIUsage
+    @Published public private(set) var keyState: [AIProvider: Bool] = [:]
+    @Published public private(set) var status = ""
+    @Published public private(set) var loadingModels = false
+
+    private let namespace: String
+    private var settingsKey: String { "slayer.engine.\(namespace).v1" }
+    private var usageKey: String { "slayer.engine.\(namespace).usage.v1" }
+
+    public init(namespace: String) {
+        self.namespace = namespace
+        let d = UserDefaults.standard
+        if let data = d.data(forKey: "slayer.engine.\(namespace).v1"),
+           let s = try? JSONDecoder().decode(AIEngineSettings.self, from: data) { settings = s } else { settings = AIEngineSettings() }
+        if let data = d.data(forKey: "slayer.engine.\(namespace).usage.v1"),
+           let u = try? JSONDecoder().decode(AIUsage.self, from: data), u.month == AIUsage.currentMonth { usage = u } else { usage = AIUsage() }
+        refreshKeys()
+    }
+
+    // MARK: Durum
+
+    public var provider: AIProvider { settings.provider }
+    public var model: String {
+        let m = settings.models[provider.rawValue] ?? provider.suggestedModel
+        return m.isEmpty ? provider.suggestedModel : m
+    }
+    public var utilityModel: String {
+        let u = settings.utilityModels[provider.rawValue] ?? provider.suggestedUtilityModel
+        return u.isEmpty ? model : u
+    }
+    public func hasKey(_ p: AIProvider) -> Bool { keyState[p] ?? false }
+    public var isReady: Bool { hasKey(provider) && !model.isEmpty }
+    public var displayName: String { model.isEmpty ? provider.title : model }
+    public var readinessHint: String {
+        if !hasKey(provider) { return "\(provider.title) API anahtarı girilmemiş. Ayarlar › Yapay zekâ." }
+        if model.isEmpty { return "\(provider.title) için model seçilmemiş. Ayarlar › Yapay zekâ." }
+        return ""
+    }
+
+    public func setModel(_ m: String) { settings.models[provider.rawValue] = m }
+    public func setUtilityModel(_ m: String) { settings.utilityModels[provider.rawValue] = m }
+    public func catalog(for p: AIProvider) -> [String] { settings.catalog[p.rawValue] ?? [] }
+
+    public func setKey(_ value: String, for p: AIProvider) {
+        AIKeychain.save(value, for: p)
+        refreshKeys()
+        status = hasKey(p) ? "\(p.title) anahtarı kaydedildi." : "\(p.title) anahtarı silindi."
+        if hasKey(p) { Task { await fetchModels(for: p) } }
+    }
+
+    private func refreshKeys() {
+        var s: [AIProvider: Bool] = [:]
+        for p in AIProvider.allCases { s[p] = !AIKeychain.load(p).isEmpty }
+        keyState = s
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(settings) { UserDefaults.standard.set(data, forKey: settingsKey) }
+    }
+
+    public func resetUsage() {
+        usage = AIUsage()
+        if let data = try? JSONEncoder().encode(usage) { UserDefaults.standard.set(data, forKey: usageKey) }
+    }
+
+    private func record(_ d: AIUsageDelta) {
+        var u = usage.month == AIUsage.currentMonth ? usage : AIUsage()
+        u.requests += 1; u.input += d.input; u.output += d.output; u.cached += d.cached
+        usage = u
+        if let data = try? JSONEncoder().encode(u) { UserDefaults.standard.set(data, forKey: usageKey) }
+    }
+
+    // MARK: Model listesi
+
+    /// Anahtarı olan ama listesi hiç çekilmemiş sağlayıcılar için açılışta bir kez listeyi çeker.
+    public func refreshCatalogsIfNeeded() async {
+        for p in AIProvider.allCases where hasKey(p) && catalog(for: p).isEmpty {
+            await fetchModels(for: p)
+        }
+    }
+
+    public func fetchModels(for p: AIProvider? = nil) async {
+        let p = p ?? provider
+        let key = AIKeychain.load(p)
+        guard !key.isEmpty else { status = "\(p.title) anahtarı yok."; return }
+        loadingModels = true
+        defer { loadingModels = false }
+        do {
+            let list = try await AIModelCatalog.fetch(p, key: key)
+            settings.catalog[p.rawValue] = list
+            // Henüz model seçilmediyse mantıklı bir varsayılan seç.
+            let current = settings.models[p.rawValue] ?? ""
+            if current.isEmpty || !list.contains(current) {
+                if let pick = AIModelCatalog.preferred(p, in: list) { settings.models[p.rawValue] = pick }
+            }
+            if (settings.utilityModels[p.rawValue] ?? "").isEmpty, let cheap = AIModelCatalog.preferredUtility(p, in: list) {
+                settings.utilityModels[p.rawValue] = cheap
+            }
+            status = "\(p.title): \(list.count) model bulundu."
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    // MARK: Üretim
+
+    /// Akışlı üretim. `utility` küçük işler (çıkarım, özet) için yardımcı modeli ve düşük eforu kullanır.
+    public func stream(system: String, messages: [AIMessage], maxTokens: Int = 1200, utility: Bool = false,
+                       onText: @escaping (String) -> Void = { _ in }, stopWhen: ((String) -> Bool)? = nil) async throws -> String {
+        guard isReady else { throw AIError.message(readinessHint) }
+        let p = provider
+        let client = AIClient(provider: p, key: AIKeychain.load(p))
+        let chosen = utility ? utilityModel : model
+        // Düşünme token'ları da sınıra sayılır; geniş tutulur (yalnızca kullanılan ödenir).
+        let limit = utility ? max(maxTokens, 3000) : max(maxTokens * 4, 8000)
+        let options = AIClient.Options(model: chosen, maxTokens: limit, effort: p == .anthropic ? (utility ? "low" : settings.effort) : nil)
+        status = "\(chosen) yazıyor…"
+        do {
+            let r = try await client.stream(system: system, messages: messages, options: options,
+                                            onText: { onText(AITextTools.clean($0)) },
+                                            shouldStop: { stopWhen?(AITextTools.clean($0)) ?? false })
+            record(r.usage)
+            let text = AITextTools.clean(r.text).trimmingCharacters(in: .whitespacesAndNewlines)
+            if r.refused || AIClient.looksLikeRefusal(text) { status = "Reddedildi."; throw AIError.refusal }
+            guard !text.isEmpty else { throw AIError.message("\(chosen) boş yanıt döndürdü.") }
+            status = "\(chosen) · hazır"
+            return text
+        } catch let e as URLError where e.code == .cancelled {
+            status = "Durduruldu."
+            throw CancellationError()
+        } catch let e as URLError {
+            status = "Bağlantı hatası."
+            throw AIError.message("Bağlantı hatası: \(e.localizedDescription)")
+        }
+    }
+
+    public func respond(system: String, prompt: String, maxTokens: Int = 1200, utility: Bool = false) async throws -> String {
+        try await stream(system: system, messages: [.user(prompt)], maxTokens: maxTokens, utility: utility)
+    }
+
+    public func testConnection() async -> String {
+        do {
+            let t = try await respond(system: "Sadece istenen kısa cevabı ver.", prompt: "Yalnızca şunu yaz: Bağlantı tamam.", maxTokens: 50)
+            return "✓ \(model): \(t)"
+        } catch {
+            return "✗ " + error.localizedDescription
+        }
+    }
+}
+
+public enum AITextTools {
+    /// <think>…</think> bloklarını ve kapanmamış düşünme kuyruğunu gizler.
+    public static func clean(_ raw: String) -> String {
+        var s = raw
+        while let open = s.range(of: "<think>") {
+            if let close = s.range(of: "</think>", range: open.upperBound..<s.endIndex) {
+                s.removeSubrange(open.lowerBound..<close.upperBound)
+            } else {
+                s.removeSubrange(open.lowerBound..<s.endIndex)
+            }
+        }
+        return s.replacingOccurrences(of: "</think>", with: "")
+    }
+}

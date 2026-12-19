@@ -1,0 +1,779 @@
+import SwiftUI
+import UIKit
+import Foundation
+import UniformTypeIdentifiers
+import CryptoKit
+import SlayerKit
+import Combine
+
+// SLAYER ORIGINS — DOOM RPG motoru. Anlatıcı: bulut yapay zekâ (Claude / ChatGPT / Gemini), kurallar ve kayıt kodda.
+// Replace ContentView.swift. Keep the existing MyApp.swift.
+
+// MARK: - Portable campaign records
+struct RPGChoice: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var title: String
+    var minutes: Int
+    var risk: String
+    var person: String = ""
+}
+struct RPGNote: Codable, Identifiable {
+    var id = UUID()
+    var category: String
+    var text: String
+    var turn: Int
+    var minute: Int
+}
+struct RPGDie: Codable, Identifiable {
+    var id: Int
+    var subject: String
+    var threshold: Int? // nil = category roll, not success check
+    var value: Int
+    var minute: Int
+    var result: String {
+        guard let threshold else { return "WORLD CATEGORY" }
+        if value <= 5 { return "CRITICAL FAILURE" }
+        if value >= 96 { return "CRITICAL SUCCESS" }
+        return value >= threshold ? "SUCCESS" : "FAILURE"
+    }
+}
+struct RPGDraft: Codable, Equatable {
+    var personal: [UUID] = []
+    var parallel: [UUID] = []
+    var dialogues: [String: String] = [:]
+    var extraPerson = ""
+    var extraMessage = ""
+    var extraChannel = "AUTO"
+    var extraDialogues: [String] = []
+    var customOperation = ""
+    var free = ""
+    var gm = ""
+    var freeMinutes = 15
+    var finishBlock = false
+    var check = false
+    var threshold = 60
+    var primary = "ATTACK"
+    var target = ""
+    var equipment = ""
+    var intensity = "AUTO"
+    var auxiliary: [String] = []
+    var flowAction: String? = nil // optional for V1.0 save compatibility
+}
+struct RPGPending: Codable {
+    var id = UUID()
+    var command: String
+    var minutes: Int
+    var finishBlock: Bool
+    var opening: Bool
+    var gmOnly: Bool
+    var dice: [RPGDie]
+}
+struct RPGReceipt: Codable {
+    var id = UUID()
+    var command: String
+    var beforeMinute: Int
+    var afterMinute: Int
+    var beforeTurn: Int
+    var afterTurn: Int
+    var xpDelta: Int
+    var hpDelta: Int
+    var creditsDelta: Int
+    var locationChanged: Bool
+    var newNotes: Int
+}
+struct RPGState: Codable {
+    var schema = 1
+    var campaignID = UUID().uuidString
+    var masterHash: String
+    var revision = 0
+    var turn = 1
+    var completed = 0
+    var minute = 420 // DAY 01, 07:00; calendar anchor 2149-12-17
+    var round = 0
+    var combat = false
+    var opened = false
+    var location = "R-001 | Mars | Prometheus Prime | Elara'nın laboratuvarı"
+    var xp = 0
+    var hp = 100
+    var credits = 0
+    var personalKills = 0
+    var teamKills = 0
+    var skills = ["Kuvvet":65,"Dayanıklılık":65,"Çeviklik":55,"Vücut Kontrolü":65,"Kimya":80,"Fizik":55,"Matematik":60,"Biyoloji":30,"İrade":55,"Odaklanma":60,"Stres Kontrolü":45,"Ateşli Silahlar":5,"Yakın Muharebe":25,"Muharebe Yetkinliği":5,"Mühendislik":25,"Teknoloji":40,"Üretim":20,"İletişim":50,"Liderlik":25,"Diplomasi":20,"Argent":0,"Astral":0,"İlahi":0,"Şeytani":0]
+    var skillXP: [String:Int] = [:]
+    var inventory: [String:Int] = [:]
+    var knownNPCs: [String] = []
+    var hostiles: [String] = []
+    var choices: [RPGChoice] = []
+    var parallelChoices: [RPGChoice] = []
+    var notes: [RPGNote] = [] // append-only social, operations, research, chronology etc.
+    var dice: [RPGDie] = []
+    var draft = RPGDraft()
+    var pending: RPGPending?
+    var scene = ""
+    var autonomousFlow: Bool? = nil // optional for V1.0 save compatibility
+    var present: [String]? = nil // sahnedeki karakterler (kodeks dosyaları); eski kayıtlarla uyumlu
+    var lastReceipt: RPGReceipt? = nil
+    var checkpoint = ""
+    var updated = Date()
+    var level: Int {
+        var l = 1
+        while l < 1000 && xp >= Self.xpThreshold(l + 1) { l += 1 }
+        return l
+    }
+    static func xpThreshold(_ level: Int) -> Int {
+        let n = max(0, level - 1)
+        return 100*n + 20*n*(n-1)
+    }
+    var maxHP: Int { Int(min(1_000_000_000, (100 * pow(1.04, Double(level-1))).rounded())) }
+    var day: Int { minute / 1440 + 1 }
+    var block: String {
+        switch minute % 1440 {
+        case 420..<720: return "MORNING"
+        case 720..<1080: return "MIDDAY"
+        case 1080..<1380: return "EVENING"
+        default: return "NIGHT"
+        }
+    }
+    static func time(_ minute: Int) -> String {
+        String(format: "%02d:%02d", (minute % 1440)/60, minute % 60)
+    }
+    var date: String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let anchor = cal.date(from: DateComponents(year:2149,month:12,day:17))!
+        let date = cal.date(byAdding: .day, value:day-1, to:anchor)!
+        let fmt = DateFormatter(); fmt.calendar = cal; fmt.timeZone = cal.timeZone
+        fmt.locale = Locale(identifier:"tr_TR"); fmt.dateFormat = "dd.MM.yyyy"
+        return fmt.string(from:date)
+    }
+    mutating func note(_ category:String,_ text:String) {
+        notes.append(RPGNote(category:category,text:text,turn:turn,minute:minute))
+    }
+    func validate() throws {
+        guard schema == 1, turn == completed+1, completed >= 0, revision >= 0,
+              minute >= 420, minute <= 10_000_000, round >= 0, xp >= 0, xp <= 19_000_000, hp >= 0, hp <= maxHP,
+              credits >= 0, personalKills >= 0, teamKills >= personalKills,
+              inventory.values.allSatisfy({$0 > 0}),
+              Set(dice.map(\.id)).count == dice.count,
+              dice.enumerated().allSatisfy({$0.element.id == $0.offset+1 && (1...100).contains($0.element.value)})
+        else { throw RPGError.message("Kayıt tutarsız. Üzerine yazılmadı.") }
+    }
+}
+/// Mevcut kayıt, klasördeki (güncellenmiş) SAVE1 ile oluşturulmamış.
+struct SaveMismatch: LocalizedError {
+    var errorDescription: String? {"SAVE1 güncellenmiş: mevcut kayıt eski SAVE1 ile oluşturulmuş. Eski kaydı yedekleyip yeni SAVE1 ile başlayabilirsin; hiçbir şey silinmez."}
+}
+enum RPGError: LocalizedError {
+    case message(String)
+    var errorDescription: String? { switch self { case .message(let s): return s } }
+}
+
+// MARK: - Model-independent checks and clock
+struct RPGEngine {
+    static func isSlayer(_ name:String) -> Bool {
+        let key=name.lowercased().filter { $0.isLetter || $0.isNumber }
+        return key == "doomslayer" || key == "slayer" || key == "doomguy"
+    }
+    static func isOpeningSlayer(_ name:String, state:RPGState) -> Bool {
+        state.turn == 1 && state.day == 1 && isSlayer(name)
+    }
+    static func visibleHostiles(_ state:RPGState) -> [String] {
+        state.hostiles.filter { !isOpeningSlayer($0,state:state) }
+    }
+    static func category(_ x:Int) -> String {
+        switch x {
+        case 1...5: return "Büyük felaket"
+        case 6...20: return "Büyük düşman saldırısı"
+        case 21...40: return "Yerel çatışma / ciddi tehdit"
+        case 41...55: return "Bağımsız operasyon / düşman hareketi"
+        case 56...70: return "Keşif / bağlantı / uygun giriş"
+        case 71...85: return "Müttefik kazanımı"
+        case 86...95: return "Bilimsel veya teknolojik kazanım"
+        default: return "Büyük stratejik başarı"
+        }
+    }
+    static func prepare(state:RPGState, command:String, minutes:Int, finish:Bool, opening:Bool, gmOnly:Bool, check:Bool, threshold:Int) -> RPGPending {
+        var rng = SystemRandomNumberGenerator()
+        var rolls:[RPGDie] = []
+        func roll(_ subject:String,_ threshold:Int?,_ minute:Int) {
+            let value = Int.random(in:1...100,using:&rng)
+            rolls.append(RPGDie(id:state.dice.count+rolls.count+1,subject:subject,threshold:threshold,value:value,minute:minute))
+        }
+        if check && !gmOnly && !opening { roll("Seçilen soyut RPG kontrolü",min(95,max(6,threshold)),state.minute) }
+        let end = state.minute+minutes
+        if !gmOnly {
+            for day in (state.minute/1440)...(end/1440) {
+                for hour in [7,12,18] {
+                    let t = day*1440+hour*60
+                    if (t > state.minute || (opening && t == state.minute)) && t <= end && !state.dice.contains(where: { $0.threshold == nil && $0.minute == t && $0.subject.hasPrefix("WORLD DAY") }) {
+                        roll("WORLD DAY \(day+1) \(hour):00",nil,t)
+                    }
+                }
+            }
+        }
+        return RPGPending(command:command,minutes:minutes,finishBlock:finish,opening:opening,gmOnly:gmOnly,dice:rolls)
+    }
+}
+
+// MARK: - File integrity: immutable SAVE1 + one atomic rolling save
+@MainActor final class RPGDisk {
+    static let bookmarkKey = "slayer.doom.folder.v1"
+    static let marker = Data("\n\n===== SLAYER AI CURRENT CAMPAIGN STATE JSON V1 =====\n".utf8)
+    var folder: URL?
+    var scopeURL: URL?
+    var scoped = false
+    var master = Data()
+    var masterText = ""
+    var version = ""
+    var expected: Data?
+    var saveURL: URL? { folder?.appendingPathComponent("DOOM RPG.txt",isDirectory:false) }
+    static func hash(_ data:Data) -> String { SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined() }
+    func close() {
+        if scoped { scopeURL?.stopAccessingSecurityScopedResource() }
+        folder=nil; scopeURL=nil; scoped=false; master=Data(); masterText=""; expected=nil
+    }
+    func restore() throws {
+        guard let data=UserDefaults.standard.data(forKey:Self.bookmarkKey) else { return }
+        var stale=false
+        let url=try URL(resolvingBookmarkData:data,options:[],relativeTo:nil,bookmarkDataIsStale:&stale)
+        try select(url,remember:stale)
+    }
+    func select(_ url:URL, remember:Bool=true) throws {
+        close()
+        let accessing=url.startAccessingSecurityScopedResource()
+        guard accessing else { throw RPGError.message("Klasör erişimi verilmedi. Dosyalar'dan yeniden seç.") }
+        scopeURL=url; scoped=true
+        do {
+            if url.lastPathComponent.caseInsensitiveCompare("DOOM RPG") == .orderedSame {folder=url}
+            else {
+                let child=url.appendingPathComponent("DOOM RPG",isDirectory:true)
+                try FileManager.default.createDirectory(at:child,withIntermediateDirectories:true)
+                folder=child
+            }
+        } catch {close();throw error}
+        if remember {
+            do {
+                let bookmark=try url.bookmarkData(options:.minimalBookmark,includingResourceValuesForKeys:nil,relativeTo:nil)
+                UserDefaults.standard.set(bookmark,forKey:Self.bookmarkKey)
+            } catch { UserDefaults.standard.removeObject(forKey:Self.bookmarkKey) }
+        }
+    }
+    private func read(_ url:URL) throws -> Data {
+        var coordinationError:NSError?
+        var result:Result<Data,Error>?
+        NSFileCoordinator(filePresenter:nil).coordinate(readingItemAt:url,options:[],error:&coordinationError) { u in
+            result=Result { try Data(contentsOf:u) }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw RPGError.message("Dosya okunamadı: \(url.lastPathComponent)") }
+        return try result.get()
+    }
+    private func optionalRead(_ url:URL) throws -> Data? {
+        do { return try read(url) }
+        catch {
+            let e=error as NSError
+            if (e.domain == NSCocoaErrorDomain && [NSFileNoSuchFileError,NSFileReadNoSuchFileError].contains(e.code)) || (e.domain == NSPOSIXErrorDomain && e.code == 2) { return nil }
+            throw error
+        }
+    }
+    func load() throws -> RPGState? {
+        guard let folder, let saveURL else { throw RPGError.message("Önce DOOM RPG klasörünü seç.") }
+        let source=folder.appendingPathComponent("SAVE1.txt",isDirectory:false)
+        guard let data=try optionalRead(source), let text=String(data:data,encoding:.utf8), !text.isEmpty else {
+            throw RPGError.message("Klasörde okunabilir UTF-8 SAVE1.txt yok.")
+        }
+        // Sürüm serbest: V11.0, V12.2 veya sonrası. Yalnızca dosyanın bu oyuna ait olduğu denetlenir.
+        guard text.range(of:"SLAYER ORIGINS",options:.caseInsensitive) != nil else {
+            throw RPGError.message("SAVE1.txt bir DOOM: SLAYER ORIGINS başlangıç dosyası gibi görünmüyor.")
+        }
+        master=data; masterText=text
+        version=Self.version(in:text)
+        guard let bytes=try optionalRead(saveURL) else { expected=nil; return nil }
+        var prefix=data; prefix.append(Self.marker)
+        guard bytes.starts(with:prefix) else { throw SaveMismatch() }
+        let s=try JSONDecoder().decode(RPGState.self,from:Data(bytes.dropFirst(prefix.count)))
+        guard s.masterHash == Self.hash(data) else { throw SaveMismatch() }
+        try s.validate()
+        expected=bytes
+        return s
+    }
+    static func version(in text:String)->String {
+        let head=String(text.prefix(4000))
+        guard let r=head.range(of:#"V\d+(\.\d+)*"#,options:.regularExpression) else {return ""}
+        return String(head[r])
+    }
+    /// Eski kaydı silmeden yeniden adlandırır; yeni SAVE1 ile temiz başlangıç mümkün olur.
+    func archiveSave() throws -> String {
+        guard let folder, let saveURL else { throw RPGError.message("Klasör bağlı değil.") }
+        let f=DateFormatter(); f.locale=Locale(identifier:"en_US_POSIX"); f.dateFormat="yyyyMMdd-HHmmss"
+        let name="DOOM RPG yedek \(f.string(from:Date())).txt"
+        let target=folder.appendingPathComponent(name,isDirectory:false)
+        var coordinationError:NSError?
+        var result:Result<Void,Error>?
+        NSFileCoordinator(filePresenter:nil).coordinate(writingItemAt:saveURL,options:.forMoving,writingItemAt:target,options:.forReplacing,error:&coordinationError) { from,to in
+            result=Result { try FileManager.default.moveItem(at:from,to:to) }
+        }
+        if let coordinationError { throw coordinationError }
+        try result?.get()
+        expected=nil
+        return name
+    }
+    func write(_ s:RPGState) throws {
+        guard let folder, let saveURL else { throw RPGError.message("Klasör bağlı değil.") }
+        try s.validate()
+        let source=folder.appendingPathComponent("SAVE1.txt",isDirectory:false)
+        guard try read(source) == master, s.masterHash == Self.hash(master) else { throw RPGError.message("SAVE1 değişti. Yazma durduruldu.") }
+        let enc=JSONEncoder(); enc.outputFormatting=[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]
+        var bytes=master; bytes.append(Self.marker); bytes.append(try enc.encode(s))
+        let prior=expected
+        var coordinationError:NSError?
+        var result:Result<Void,Error>?
+        NSFileCoordinator(filePresenter:nil).coordinate(writingItemAt:saveURL,options:.forReplacing,error:&coordinationError) { u in
+            result=Result {
+                let current:Data?
+                do { current=try Data(contentsOf:u) }
+                catch {
+                    let e=error as NSError
+                    if (e.domain == NSCocoaErrorDomain && [NSFileNoSuchFileError,NSFileReadNoSuchFileError].contains(e.code)) || (e.domain == NSPOSIXErrorDomain && e.code == 2) { current=nil }
+                    else { throw error }
+                }
+                guard current == prior else { throw RPGError.message("Dosya başka yerde değiştirildi. Yeniden oku; üzerine yazılmadı.") }
+                try bytes.write(to:u,options:.atomic)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw RPGError.message("Kayıt koordinasyonu tamamlanamadı.") }
+        try result.get()
+        guard try read(saveURL) == bytes, try read(source) == master else { throw RPGError.message("Yazma sonrası doğrulama başarısız. Yeniden yükle.") }
+        expected=bytes
+    }
+}
+
+// MARK: - Model scene output (JSON proposals, not direct disk writes)
+extension KeyedDecodingContainer {
+    func lenientString(_ k:Key)->String {
+        if let v=try? decode(String.self,forKey:k) {return v}
+        if let v=try? decode(Int.self,forKey:k) {return String(v)}
+        return ""
+    }
+    func lenientInt(_ k:Key)->Int {
+        if let v=try? decode(Int.self,forKey:k) {return v}
+        if let v=try? decode(Double.self,forKey:k) {return Int(v)}
+        if let v=try? decode(String.self,forKey:k), let i=Int(v.trimmingCharacters(in:.whitespaces).replacingOccurrences(of:"+",with:"")) {return i}
+        return 0
+    }
+    func lenientBool(_ k:Key)->Bool {
+        if let v=try? decode(Bool.self,forKey:k) {return v}
+        if let v=try? decode(String.self,forKey:k) {return ["true","evet","yes","1"].contains(v.lowercased())}
+        return false
+    }
+    func lenientArray<T:Decodable>(_ k:Key,_ type:T.Type)->[T] {(try? decode([T].self,forKey:k)) ?? []}
+}
+struct ModelChoice: Decodable {
+    var title:String; var minutes:Int; var risk:String; var person:String
+    init(title:String,minutes:Int,risk:String,person:String) {self.title=title;self.minutes=minutes;self.risk=risk;self.person=person}
+    enum CodingKeys:String,CodingKey {case title,minutes,risk,person}
+    init(from d:Decoder) throws {
+        let c=try d.container(keyedBy:CodingKeys.self)
+        title=c.lenientString(.title); minutes=c.lenientInt(.minutes); risk=c.lenientString(.risk); person=c.lenientString(.person)
+    }
+}
+struct ModelNote: Decodable {
+    var category:String; var text:String
+    init(category:String,text:String) {self.category=category;self.text=text}
+    enum CodingKeys:String,CodingKey {case category,text}
+    init(from d:Decoder) throws {
+        let c=try d.container(keyedBy:CodingKeys.self)
+        category=c.lenientString(.category); text=c.lenientString(.text)
+    }
+}
+struct ModelItem: Decodable {
+    var name:String; var delta:Int
+    enum CodingKeys:String,CodingKey {case name,delta}
+    init(from d:Decoder) throws {
+        let c=try d.container(keyedBy:CodingKeys.self)
+        name=c.lenientString(.name); delta=c.lenientInt(.delta)
+    }
+}
+struct ModelScene: Decodable {
+    var narrative:String
+    var location:String
+    var combatActive:Bool
+    var hostiles:[String]
+    var knownNPCs:[String]
+    var choices:[ModelChoice]
+    var parallel:[ModelChoice]
+    var notes:[ModelNote]
+    var items:[ModelItem]
+    var xpGain:Int
+    var hpDelta:Int
+    var creditsDelta:Int
+    var personalKills:Int
+    var teamKills:Int
+    var present:[String]
+    var memory:String
+    enum CodingKeys:String,CodingKey {case narrative,location,combatActive,hostiles,knownNPCs,choices,parallel,notes,items,xpGain,hpDelta,creditsDelta,personalKills,teamKills,present,memory}
+    init(narrative:String) {
+        self.narrative=narrative;location="";combatActive=false;hostiles=[];knownNPCs=[];choices=[];parallel=[];notes=[];items=[]
+        xpGain=0;hpDelta=0;creditsDelta=0;personalKills=0;teamKills=0;present=[];memory=""
+    }
+    init(from d:Decoder) throws {
+        let c=try d.container(keyedBy:CodingKeys.self)
+        narrative=c.lenientString(.narrative); location=c.lenientString(.location); combatActive=c.lenientBool(.combatActive)
+        hostiles=c.lenientArray(.hostiles,String.self); knownNPCs=c.lenientArray(.knownNPCs,String.self)
+        choices=c.lenientArray(.choices,ModelChoice.self); parallel=c.lenientArray(.parallel,ModelChoice.self)
+        notes=c.lenientArray(.notes,ModelNote.self); items=c.lenientArray(.items,ModelItem.self)
+        xpGain=c.lenientInt(.xpGain); hpDelta=c.lenientInt(.hpDelta); creditsDelta=c.lenientInt(.creditsDelta)
+        personalKills=c.lenientInt(.personalKills); teamKills=c.lenientInt(.teamKills)
+        present=c.lenientArray(.present,String.self); memory=c.lenientString(.memory)
+    }
+    static let format = """
+    Return ONLY one JSON object. No markdown, no text before or after. Keys and meaning:
+    {"present": ["characters physically or audibly in the scene NOW"],
+     "location": "current place",
+     "combatActive": false,
+     "hostiles": ["visible enemies, each once"],
+     "choices": [{"title": "short concrete Turkish action the player could take next", "minutes": 5, "risk": "YOK|DÜŞÜK|ORTA|YÜKSEK|KRİTİK", "person": "character name or empty"}],
+     "parallel": [],
+     "notes": [{"category": "SOCIAL|OPERATION|RESEARCH|HOSTILE|WORLD|DECISION REQUIRED", "text": "short Turkish note"}],
+     "memory": "one Turkish sentence: what happened in this scene",
+     "items": [{"name": "item", "delta": 1}],
+     "xpGain": 0, "hpDelta": 0, "creditsDelta": 0, "personalKills": 0, "teamKills": 0}
+    Give 3-5 different choices that fit THIS situation. Numbers stay 0 unless the scene clearly shows it (e.g. the player was wounded, killed an enemy, picked up an item).
+    """
+    static func parse(_ raw:String) throws -> ModelScene {
+        var t=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        t=t.replacingOccurrences(of:"```json",with:"").replacingOccurrences(of:"```",with:"")
+        guard let a=t.firstIndex(of:"{"), let b=t.lastIndex(of:"}"), a<b else {throw RPGError.message("Model JSON sahne döndürmedi.")}
+        let json=String(t[a...b])
+        do {return try JSONDecoder().decode(ModelScene.self,from:Data(json.utf8))}
+        catch {throw RPGError.message("Model sahne JSON'u çözülemedi.")}
+    }
+}
+
+// MARK: - Persistent campaign controller
+@MainActor final class RPGStore: ObservableObject {
+    @Published var state:RPGState?
+    @Published var status="DOOM RPG klasörünü bağla."
+    @Published var busy=false
+    @Published var linked=false
+    @Published var canStart=false
+    @Published var saveMismatch=false
+    @Published var liveScene=""
+    private var codex:RPGCodex?
+    @Published var version=""
+    private let disk=RPGDisk()
+    let ai=GameAI.engine
+    private let allowedCategories:Set<String>=["SOCIAL","NPC KNOWLEDGE","VOICE","RELATION","CUSTODY","RESEARCH","PRODUCTION","OPERATION","FACTION","SETTLEMENT","TRANSIT","HOSTILE","NEMESIS","MESSAGE","TRAINING","ARRIVAL","ECONOMY","SUPPORT","WORLD","RULE PROPOSAL","UNCERTAINTY","DECISION REQUIRED"]
+    func restore() { do { try disk.restore(); if disk.folder != nil { linked=true; reload() } } catch { status=error.localizedDescription } }
+    func connect(_ url:URL) { guard !busy else{return}; state=nil; do { try disk.select(url); linked=true; reload() } catch { linked=false;status=error.localizedDescription } }
+    func reload() {
+        guard !busy else{return}
+        canStart=false;saveMismatch=false
+        do { state=try disk.load(); canStart=state == nil; status=state == nil ? "SAVE1 \(disk.version) doğrulandı. Yeni kampanya başlatılabilir." : "DOOM RPG.txt okundu · kayıt \(state!.revision)" }
+        catch { state=nil;saveMismatch=error is SaveMismatch;status=error.localizedDescription }
+        version=disk.version
+        if let folder=disk.folder, !disk.masterText.isEmpty {
+            let c=RPGCodex(root:folder); c.ensureSeeded(master:disk.masterText); codex=c
+        }
+    }
+    private func commit(_ candidate:RPGState) throws {
+        var next=candidate; next.revision+=1; next.updated=Date()
+        try disk.write(next); state=next; canStart=false
+        status="DOOM RPG.txt doğrulandı · kayıt \(next.revision)"
+    }
+    func start() async {
+        guard !busy else{return}
+        do {
+            guard try disk.load() == nil else { reload();return }
+            var s=RPGState(masterHash:RPGDisk.hash(disk.master)); s.skillXP=Dictionary(uniqueKeysWithValues:s.skills.keys.map{($0,0)})
+            s.note("WORLD","CLEAN START; R-000 geri dönüş yasak. DIVINITAS kilitli; ekipman henüz bulunmadı.")
+            try commit(s)
+            await execute(RPGDraft(),opening:true)
+        } catch { status=error.localizedDescription }
+    }
+    func archiveAndRestart() {
+        guard !busy, saveMismatch || state != nil else{return}
+        do { let name=try disk.archiveSave(); reload(); if canStart {status="Eski kayıt \(name) olarak yedeklendi. SAVE1 \(version) ile yeni kampanya başlatılabilir."} }
+        catch { status="Yedekleme başarısız; hiçbir dosya değişmedi. \(error.localizedDescription)" }
+    }
+    func saveDraft(_ draft:RPGDraft) {
+        guard !busy else{return}
+        do { guard var s=try disk.load(),s.pending == nil else {return}; guard s.campaignID == state?.campaignID, s.revision == state?.revision else {state=s;status="Diskte daha yeni kayıt var. Taslak uygulanmadı.";return}; s.draft=draft;try commit(s) }
+        catch { status=error.localizedDescription }
+    }
+    func setFlow(_ enabled:Bool, draft:RPGDraft) {
+        guard !busy else{return}
+        do {
+            guard var s=try disk.load(), s.pending == nil, !s.combat, s.hp>0 else {return}
+            guard s.campaignID == state?.campaignID, s.revision == state?.revision else {state=s;status="Diskte daha yeni kayıt var. Tekrar seç.";return}
+            var clean=draft
+            clean.extraPerson=""; clean.extraChannel="AUTO"
+            guard clean == RPGDraft() else {status="Önce mevcut taslağı yürüt veya CLEAR ile temizle. Gizli seçimler gönderilmedi.";return}
+            s.autonomousFlow=enabled
+            s.draft=RPGDraft()
+            s.note("WORLD",enabled ? "GM AUTONOMOUS FLOW etkin (oyuncu iradesi korunur)." : "GM AUTONOMOUS FLOW kapalı.")
+            try commit(s)
+        } catch {status=error.localizedDescription}
+    }
+    func execute(_ draft:RPGDraft,opening:Bool=false) async {
+        guard !busy else{return}
+        do {
+            guard var s=try disk.load() else {throw RPGError.message("Önce kampanya başlat.")}
+            guard s.campaignID == state?.campaignID, s.revision == state?.revision else {state=s;status="Diskte değişen kayıt yeniden okundu. Eski karar uygulanmadı.";return}
+            if s.pending != nil { await resolve(s);return }
+            guard s.hp>0 else {throw RPGError.message("PERMANENT DEATH — kampanya kapalı.")}
+            guard ai.isReady else {throw RPGError.message(ai.readinessHint)}
+            let startScene=opening || !s.opened
+            let flow=draft.flowAction ?? ""
+            if !flow.isEmpty && (!draft.personal.isEmpty || !draft.parallel.isEmpty || !draft.free.isEmpty || !draft.customOperation.isEmpty || !draft.extraDialogues.isEmpty || draft.finishBlock) {throw RPGError.message("GM modu ile normal karar taslağı karıştı. CLEAR ile temizle; işlem yapılmadı.")}
+            if !flow.isEmpty && !["SPEAK","CONTINUE","END"].contains(flow) {throw RPGError.message("Bilinmeyen diyalog komutu.")}
+            let currentMessage=draft.extraMessage.trimmingCharacters(in:.whitespacesAndNewlines)
+            if !currentMessage.isEmpty && draft.extraPerson.isEmpty {throw RPGError.message("Mesajın alıcısını seç; metin korunuyor.")}
+            let gmText=draft.gm.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+            if !startScene && !s.combat && ["gm kontrol sende","gm yönet","gm kontrolü sende"].contains(gmText) && draft.personal.isEmpty && draft.parallel.isEmpty && draft.free.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty && draft.customOperation.isEmpty && flow.isEmpty {
+                var clean=draft;clean.gm="";setFlow(true,draft:clean);return
+            }
+            let p=s.choices.filter{draft.personal.contains($0.id)}
+            let ordered=draft.personal.compactMap { id in p.first{$0.id==id} }
+            let parallel=draft.parallel.compactMap{ id in s.parallelChoices.first{$0.id==id} }
+            let gmOnly = !startScene && !draft.gm.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && ordered.isEmpty && parallel.isEmpty && draft.free.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty && draft.customOperation.isEmpty && flow.isEmpty && !s.combat
+            if s.combat && !startScene && !gmOnly && draft.primary == "ATTACK" && !RPGEngine.visibleHostiles(s).contains(draft.target) {throw RPGError.message("ATTACK için geçerli hedef seç.")}
+            if s.combat && draft.primary == "SPECIAL ACTION" && draft.free.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {throw RPGError.message("SPECIAL ACTION açıklaması gerekli.")}
+            if !startScene && !gmOnly && !s.combat && ordered.isEmpty && parallel.isEmpty && draft.free.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty && draft.customOperation.isEmpty && flow.isEmpty && !draft.finishBlock {throw RPGError.message("Bir eylem, diyalog veya GM talimatı gir.")}
+            var command=startScene ? "START GAME — R-000 laboratuvarından açılışı başlat." : ""
+            var duration=0
+            for c in ordered { command += "\nPERSONAL: \(c.title) [\(c.minutes) dk] \(draft.dialogues[c.id.uuidString] ?? "")"; duration += c.minutes }
+            for c in parallel { command += "\nPARALLEL REQUEST: \(c.title) / \(c.person) / \(c.minutes) dk / \(draft.dialogues[c.id.uuidString] ?? "")" }
+            if !draft.customOperation.isEmpty {command += "\nCUSTOM PARALLEL: \(draft.customOperation)"}
+            if !draft.free.isEmpty {command += "\nFREE ACTION: \(draft.free)";duration += draft.freeMinutes}
+            for d in draft.extraDialogues {command += "\nDIALOGUE: \(d)"}
+            if !currentMessage.isEmpty {command += "\nDIALOGUE: \(draft.extraPerson) [\(draft.extraChannel)]: \(currentMessage)"}
+            if !flow.isEmpty {
+                command += "\nGM FLOW: \(flow). Oyuncu adına söz yazma. END ise önce varsa yazılı son sözü eksiksiz işleyip NPC tepkisini anlat, sonra diyaloğu kapat; yeni soru döngüsü açma. CONTINUE ise oyuncu adına konuşmadan sahneyi sürdür."
+                duration = flow == "CONTINUE" ? 1 : 0
+            }
+            if draft.finishBlock && !s.combat && !gmOnly {command += "\nBLOCK END: close the completed decision block, without inventing player actions."}
+            if !draft.gm.isEmpty {command += "\nGM ONLY: \(draft.gm)"}
+            if s.combat {command += "\nABSTRACT COMBAT: \(draft.primary) | \(draft.target) | \(draft.equipment) | \(draft.intensity) | \(draft.auxiliary.joined(separator:", "))"; duration=1}
+            if duration==0 && !startScene && !gmOnly && flow.isEmpty && ordered.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty {duration=5}
+            guard duration <= 720 else {throw RPGError.message("12 saati aşan kişisel eylemleri böl; süre sessizce kısaltılmadı.")}
+            duration=startScene || gmOnly ? 0 : max(0,duration)
+            guard command.count<=1400 else {throw RPGError.message("Karar paketi 1400 karakterden uzun. Model kapasitesi için daha kısa paket kullan; hiçbir metin sessizce kesilmedi.")}
+            s.draft=draft
+            let riskThresholds=["ORTA":45,"YÜKSEK":65,"KRİTİK":80]
+            let estimated=ordered.compactMap{riskThresholds[$0.risk]}.max()
+            let autoCheck=estimated != nil || (s.combat && flow.isEmpty)
+            s.pending=RPGEngine.prepare(state:s,command:command,minutes:duration,finish:draft.finishBlock,opening:startScene,gmOnly:gmOnly,check:draft.check || autoCheck,threshold:draft.check ? draft.threshold : (estimated ?? 60))
+            // Persist before generation: interruption/retry cannot silently reroll.
+            try commit(s)
+            status="Karar kayıtlı · sahne ve sonuç üretiliyor…"
+            if let committed=state {await resolve(committed)}
+        } catch {status=error.localizedDescription}
+    }
+    private func resolve(_ s:RPGState) async {
+        guard let pending=s.pending else{return}
+        guard ai.isReady else {status=ai.readinessHint+" Bekleyen karar ve zarlar kayıtlı.";return}
+        busy=true;defer{busy=false}
+        do {
+            let answer:ModelScene=pending.opening ? openingAnswer() : try await generateTurn(s,pending)
+            var next=s
+            let rendered=answer.narrative.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !rendered.isEmpty else {throw RPGError.message("Model boş sahne döndürdü. Bekleyen karar korunuyor.")}
+            if !pending.opening && !pending.gmOnly && rendered == s.scene.trimmingCharacters(in:.whitespacesAndNewlines) {
+                throw RPGError.message("Model önceki sahneyi aynen tekrarladı. İşlem uygulanmadı; aynı kayıt ve zarlarla yeniden deneyebilirsin.")
+            }
+            if pending.gmOnly {
+                next.note("RULE PROPOSAL",pending.command+"\n"+answer.narrative)
+                next.scene=answer.narrative
+            } else {
+                guard (!pending.opening || (answer.xpGain == 0 && answer.hpDelta == 0 && answer.creditsDelta == 0 && answer.personalKills == 0 && answer.teamKills == 0 && answer.items.allSatisfy{$0.delta == 0})),
+                      (0...500).contains(answer.xpGain), (-next.hp...0).contains(min(0,answer.hpDelta)), absBound(answer.hpDelta,100), absBound(answer.creditsDelta,100000), answer.creditsDelta >= -next.credits,
+                      (0...100).contains(answer.personalKills), (answer.personalKills...100).contains(answer.teamKills) else {throw RPGError.message("Modelin sayı önerileri geçersiz. Kayıt ilerletilmedi.")}
+                next.minute += pending.minutes
+                next.xp += answer.xpGain
+                next.hp=min(next.maxHP,max(0,next.hp+answer.hpDelta))
+                next.credits += answer.creditsDelta
+                next.personalKills += answer.personalKills; next.teamKills += answer.teamKills
+                next.dice.append(contentsOf:pending.dice)
+                for die in pending.dice where die.threshold==nil {next.note("WORLD","CHECK \(die.id): \(die.subject) / \(die.value) / \(RPGEngine.category(die.value))")}
+                for item in answer.items.prefix(20) {
+                    let name=item.name.trimmingCharacters(in:.whitespacesAndNewlines)
+                    guard !name.isEmpty,name.count<=100,absBound(item.delta,1000), (next.inventory[name] ?? 0)+item.delta>=0 else {throw RPGError.message("Envanter önerisi geçersiz: \(name)")}
+                    let new=(next.inventory[name] ?? 0)+item.delta
+                    if new==0 {next.inventory.removeValue(forKey:name)} else {next.inventory[name]=new}
+                    if item.delta != 0 {next.note("ECONOMY","\(name): \(item.delta > 0 ? "+":"")\(item.delta)")}
+                }
+                let forbidden=["observer","mimic","mass effect","tekken"]
+                let late=["dante","vergil","trish","kratos","mimir","guts","casca","schierke","skull knight"]
+                func validName(_ name:String)->Bool {
+                    let l=name.lowercased();return !name.isEmpty && name.count<=100 && !forbidden.contains(where:{l.contains($0)}) && (s.turn>=200 || !late.contains(where:{l.contains($0)}))
+                }
+                for name in (pending.opening ? [] : Array(answer.knownNPCs.prefix(20))) where validName(name) && !next.knownNPCs.contains(name) {next.knownNPCs.append(name)}
+                var seenHostiles=Set<String>()
+                next.hostiles=answer.hostiles.map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{validName($0) && !RPGEngine.isOpeningSlayer($0,state:s) && seenHostiles.insert($0).inserted}.prefix(20).map{$0}
+                if pending.opening {
+                    // Opening constitution guarantees observation, not allegiance.
+                    for name in Self.openingCast where !next.knownNPCs.contains(where:{$0.localizedCaseInsensitiveContains(name)}) {next.knownNPCs.append(name)}
+                } else if s.turn == 1 && s.day == 1 && s.hostiles.contains(where:RPGEngine.isSlayer) {
+                    if !next.knownNPCs.contains(where:RPGEngine.isSlayer) {next.knownNPCs.append("Doom Slayer")}
+                    next.note("UNCERTAINTY","V1.0 açılışındaki Slayer düşman sınıflandırması kaldırıldı; ittifak varsayılmadı.")
+                }
+                if !answer.location.isEmpty && !answer.location.contains("R-000") {next.location=String(answer.location.prefix(250))}
+                for note in (pending.opening ? [] : Array(answer.notes.prefix(25))) {
+                    let category=note.category.uppercased()
+                    next.note(allowedCategories.contains(category) ? category:"UNCERTAINTY",String(note.text.prefix(1200)))
+                }
+                func choice(_ c:ModelChoice)->RPGChoice {RPGChoice(title:String(c.title.prefix(180)),minutes:min(720,max(0,c.minutes)),risk:["YOK","DÜŞÜK","ORTA","YÜKSEK","KRİTİK"].contains(c.risk.uppercased()) ? c.risk.uppercased():"TAHMİNİ",person:next.knownNPCs.contains(c.person) ? c.person:"")}
+                next.choices=answer.choices.prefix(6).filter{!$0.title.isEmpty}.map(choice)
+                next.parallelChoices=answer.parallel.prefix(4).filter{next.knownNPCs.contains($0.person) && !$0.title.isEmpty}.map(choice)
+                next.scene=answer.narrative
+                if !answer.present.isEmpty {next.present=Array((codex?.canonical(answer.present) ?? answer.present).prefix(8))}
+                if pending.opening {
+                    next.location="R-001 | Mars | Prometheus Prime | Elara'nın fizikokimya laboratuvarı"
+                    next.hostiles=[]
+                    next.choices=openingChoices()
+                    next.parallelChoices=[]
+                    next.present=Self.openingCast
+                } else if !answer.memory.isEmpty {
+                    next.note("SUMMARY","DAY \(next.day) \(RPGState.time(s.minute)) · "+String(answer.memory.prefix(300)))
+                }
+                if answer.notes.contains(where:{$0.category.uppercased() == "DECISION REQUIRED"}) || answer.combatActive {next.autonomousFlow=false}
+                next.opened=true
+                next.combat = pending.opening ? false : answer.combatActive
+                next.round=next.combat ? (s.combat ? s.round+1:1):0
+                next.note("CHRONICLE",pending.command+"\n"+next.scene)
+                next.note("MECHANICS","XP +\(answer.xpGain); HP \(answer.hpDelta); CR \(answer.creditsDelta); personal/team kill +\(answer.personalKills)/\(answer.teamKills). Model önerisi; sınır ve toplam denetimi uygulandı.")
+                if !pending.opening && !s.combat && !next.combat && (pending.finishBlock || s.block != next.block || s.day != next.day) {
+                    next.completed+=1;next.turn=next.completed+1
+                    if next.completed.isMultiple(of:10) {next.checkpoint="TURN \(next.completed) · DAY \(next.day) \(RPGState.time(next.minute))";next.note("CHECKPOINT",next.checkpoint)}
+                }
+                if next.hp==0 {next.note("WORLD","PERMANENT DEATH");next.combat=false;next.round=0;next.choices=[];next.parallelChoices=[]}
+            }
+            next.lastReceipt=RPGReceipt(command:pending.command,beforeMinute:s.minute,afterMinute:next.minute,beforeTurn:s.turn,afterTurn:next.turn,xpDelta:next.xp-s.xp,hpDelta:next.hp-s.hp,creditsDelta:next.credits-s.credits,locationChanged:next.location != s.location,newNotes:next.notes.count-s.notes.count)
+            next.pending=nil;next.draft=RPGDraft()
+            if s.draft.flowAction == "SPEAK" && next.autonomousFlow == true {next.draft.extraPerson=s.draft.extraPerson;next.draft.extraChannel=s.draft.extraChannel}
+            try commit(next)
+            if !pending.opening && !pending.gmOnly && !answer.memory.isEmpty {
+                codex?.remember(next.present ?? [],"TURN \(s.turn) · DAY \(s.day) \(RPGState.time(s.minute)) · "+answer.memory,campaign:next.campaignID)
+            }
+            liveScene=""
+            status="İşlem tamamlandı · kayıt \(next.revision) · TURN \(next.turn) · \(RPGState.time(next.minute))"
+        } catch {liveScene="";status="İşlem tamamlanmadı; bekleyen karar korunuyor. \(error.localizedDescription)"}
+    }
+    private func absBound(_ x:Int,_ limit:Int)->Bool {x >= -limit && x <= limit}
+    // MARK: Anlatı hattı — model yalnızca anlatır; kurallar, zar, saat ve kayıt koddadır.
+    static let openingCast=["Elara Voss","VEGA","Red Queen"]
+    private func openingAnswer()->ModelScene {
+        var a=ModelScene(narrative:codex?.section("Acilis.txt","AÇILIŞ SAHNESİ").nilIfEmpty ?? Self.seedSection("AÇILIŞ SAHNESİ"))
+        a.present=Self.openingCast
+        return a
+    }
+    private static func seedSection(_ header:String)->String {
+        let all=CodexSeeds.opening
+        guard let r=all.range(of:"## "+header) else {return ""}
+        let rest=all[r.upperBound...]
+        return String(rest.range(of:"\n## ").map{rest[..<$0.lowerBound]} ?? rest).trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+    private func openingChoices()->[RPGChoice] {
+        let raw=codex?.section("Acilis.txt","İLK SEÇENEKLER").nilIfEmpty ?? Self.seedSection("İLK SEÇENEKLER")
+        let list=raw.components(separatedBy:.newlines).compactMap{line->RPGChoice? in
+            let f=line.components(separatedBy:"|").map{$0.trimmingCharacters(in:.whitespaces)}
+            guard let title=f.first, !title.isEmpty else {return nil}
+            return RPGChoice(title:String(title.prefix(180)),minutes:f.count>1 ? min(720,max(0,Int(f[1]) ?? 0)):0,risk:f.count>2 && !f[2].isEmpty ? f[2].uppercased():"YOK",person:f.count>3 ? f[3]:"")
+        }
+        return Array(list.prefix(6))
+    }
+    private static func diceText(_ d:RPGDie)->String {
+        guard d.threshold != nil else {return "Dünya olayı eğilimi (\(d.subject)): \(RPGEngine.category(d.value))"}
+        let r=["CRITICAL FAILURE":"KRİTİK BAŞARISIZLIK","CRITICAL SUCCESS":"KRİTİK BAŞARI","SUCCESS":"BAŞARI","FAILURE":"BAŞARISIZLIK"][d.result] ?? d.result
+        return "\(d.subject): \(r)"
+    }
+    private func generateTurn(_ s:RPGState,_ p:RPGPending) async throws -> ModelScene {
+        guard let codex else {throw RPGError.message("Kodeks hazır değil. DOOM RPG klasörünü yeniden seç.")}
+        let mentioned=codex.characters().filter{c in
+            let t=" "+RPGCodex.norm(p.command).map{$0.isLetter || $0.isNumber ? $0:" "}.reduce(into:""){$0.append($1)}+" "
+            return ([c.name]+c.aliases).contains{a in let k=RPGCodex.norm(a);return k.count>=3 && t.contains(" "+k+" ")}
+        }.map(\.name)
+        let cast=codex.canonical((s.present ?? Self.openingCast)+mentioned)
+        let summaries=s.notes.filter{$0.category=="SUMMARY"}.suffix(4).map{"- "+$0.text}.joined(separator:"\n")
+        let inventory=s.inventory.isEmpty ? "yok" : s.inventory.sorted{$0.key<$1.key}.map{"\($0.key) ×\($0.value)"}.joined(separator:", ")
+        let chronology=s.day<=3 ? codex.text("Acilis.txt",limit:1400).components(separatedBy:"## AÇILIŞ SAHNESİ").first ?? "" : ""
+        let dice=p.dice.map(Self.diceText).joined(separator:"\n")
+        let system=SlayerPrompts.fictionCharter+"\n\n"+(codex.text("Anlatici.txt",limit:2500).nilIfEmpty ?? CodexSeeds.narrator)
+        let prompt="""
+        OYUNCU KARAKTERİ:
+        \(codex.text("Oyuncu.txt",limit:1400))
+
+        DÜNYA (GM bilgisi, oyuncuya doğrudan söyleme):
+        \(codex.text("Dunya.txt",limit:1100))
+        \(chronology.isEmpty ? "" : "\n"+chronology+"\n")
+        SAHNEDEKİ KARAKTERLER:
+        \(codex.context(for:cast,campaign:s.campaignID).nilIfEmpty ?? cast.joined(separator:", "))
+
+        DURUM: Gün \(s.day), saat \(RPGState.time(s.minute)), \(s.location). Oyuncu HP \(s.hp)/\(s.maxHP)\(s.combat ? ", ÇATIŞMA SÜRÜYOR":""). Envanter: \(inventory). Görünen düşmanlar: \(s.hostiles.isEmpty ? "yok":s.hostiles.joined(separator:", ")).
+        \(summaries.isEmpty ? "" : "SON OLAYLAR:\n"+summaries)
+        ÖNCEKİ SAHNENİN SONU:
+        \(String(s.scene.suffix(700)))
+        \(dice.isEmpty ? "" : "ZAR SONUÇLARI (anlatıya yansıt, sayı söyleme):\n"+dice)
+
+        OYUNCUNUN EYLEMİ (\(p.minutes) dk):
+        \(p.command)
+
+        GÖREV: Bu eylemin sonucunu anlatan YENİ sahneyi yaz: 2–4 kısa paragraf, Türkçe, en fazla ~250 kelime. Oyuncuya \"sen\" diye hitap et (\"Oyuncu\" kelimesini kullanma). Oyuncunun ağzından söz yazma; yalnızca NPC'ler konuşur. Her cümle yeni bir şey anlatsın; hiçbir cümleyi tekrar etme. Önemli bir soru, teklif veya tehlike anında dur.
+        KESİN KURALLAR: Sadece sahnenin kendisini yaz. Oyuncuya oyun dışı soru sorma ("ne yapacaksın?" yok), seçenek listesi yazma. Markdown kullanma: ** yok, --- yok, başlık yok. Konuşma satırı biçimi tam olarak: ELARA: "söz". Oyuncunun adı Zihnican'dır; NPC'ler bu adı ancak oyuncu kendini tanıttıysa bilir ve doğru yazar. Bilmediğin dünya bilgisini (tarih, yıl, olay) uydurma; belirsiz bırak.
+        """
+        liveScene=""
+        status="Sahne yazılıyor…"
+        let speakerNames=cast+codex.characters().filter{cast.contains($0.name)}.flatMap(\.aliases)
+        let raw=try await ai.stream(system:system,messages:[.user(prompt)],maxTokens:900,onText:{[weak self] t in self?.liveScene=NarrativeText.tidy(NarrativeText.dedupe(t),speakerNames:speakerNames)},stopWhen:{NarrativeText.repeats($0) >= 2})
+        let narrative=NarrativeText.tidy(NarrativeText.dedupe(raw),speakerNames:speakerNames)
+        guard !narrative.isEmpty else {throw RPGError.message("Model boş sahne döndürdü.")}
+        if p.gmOnly {var a=ModelScene(narrative:narrative);a.present=cast;return a}
+        var scene=await extract(narrative:narrative,state:s,cast:cast)
+        scene.narrative=narrative
+        if scene.present.isEmpty {scene.present=cast}
+        return scene
+    }
+    private func extract(narrative:String,state s:RPGState,cast:[String]) async -> ModelScene {
+        let names=Array(Set(cast+s.knownNPCs)).sorted().joined(separator:", ")
+        let system="You extract game state from a Turkish story scene. You never write story. "+ModelScene.format
+        let prompt="""
+        KNOWN CHARACTER NAMES: \(names)
+        PREVIOUS LOCATION: \(s.location)
+        SCENE:
+        \(narrative)
+        """
+        for attempt in 0..<2 {
+            status=attempt == 0 ? "Seçenekler ve kayıt çıkarılıyor…" : "Çıkarım bozuktu · yeniden deneniyor…"
+            if let raw=try? await ai.respond(system:system,prompt:attempt == 0 ? prompt:prompt+"\n\nOUTPUT VALID JSON ONLY.",maxTokens:700,utility:true),
+               let scene=try? ModelScene.parse(raw) {
+                var out=scene
+                if out.choices.filter({!$0.title.isEmpty}).isEmpty {out.choices=Self.fallbackChoices(cast)}
+                return out
+            }
+        }
+        var fallback=ModelScene(narrative:narrative)
+        fallback.present=cast
+        fallback.choices=Self.fallbackChoices(cast)
+        fallback.notes=[ModelNote(category:"UNCERTAINTY",text:"Seçenekler otomatik çıkarılamadı; serbest eylem kullanılabilir.")]
+        return fallback
+    }
+    private static func fallbackChoices(_ cast:[String])->[ModelChoice] {
+        var list=[ModelChoice(title:"Çevreyi dikkatle incele",minutes:5,risk:"DÜŞÜK",person:"")]
+        if let first=cast.first {list.append(ModelChoice(title:"\(first) ile konuşmayı sürdür",minutes:5,risk:"YOK",person:first))}
+        list.append(ModelChoice(title:"Bekle ve dinle",minutes:2,risk:"YOK",person:""))
+        return list
+    }
+}
+
+extension String {
+    var nilIfEmpty:String? {let t=trimmingCharacters(in:.whitespacesAndNewlines);return t.isEmpty ? nil:self}
+}
+
+
+
+/// Oyunun kendi yapay zekâ seçimleri (asistan uygulamasından bağımsız).
+enum GameAI {
+    @MainActor static let engine = AIEngine(namespace: "origins")
+}

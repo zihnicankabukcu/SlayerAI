@@ -1,4 +1,4 @@
-name: SLAYER AI MLX Build
+name: Build
 
 on:
   workflow_dispatch:
@@ -12,30 +12,21 @@ jobs:
   build:
     runs-on: macos-26
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ["SlayerAI", "SlayerOrigins"]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Xcode diagnostics
+      - name: Build ${{ matrix.app }}
         run: |
-          xcodebuild -version
-          swift --version
-
-      - name: Extract SlayerAI MLX
-        run: |
-          unzip -q SlayerAI_MLX.zip -d extracted
-          find extracted -name Package.swift
-
-      - name: Build SlayerAI MLX
-        run: |
-          cd extracted/SlayerAI.swiftpm
-
+          cd "Apps/${{ matrix.app }}.swiftpm"
           xcodebuild -list -json -skipPackagePluginValidation -skipMacroValidation > schemes.json
-          cat schemes.json
-
           SCHEME=$(python3 -c 'import json; d=json.load(open("schemes.json")); print((d.get("workspace") or d.get("project") or {})["schemes"][0])')
-
+          echo "Scheme: $SCHEME"
           xcodebuild \
             -skipPackagePluginValidation -skipMacroValidation \
             -scheme "$SCHEME" \
