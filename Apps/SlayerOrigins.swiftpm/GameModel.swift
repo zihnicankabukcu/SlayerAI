@@ -59,6 +59,9 @@ struct RPGDraft: Codable, Equatable {
     var auxiliary: [String] = []
     var flowAction: String? = nil // optional for V1.0 save compatibility
     var contract: UUID? = nil     // yürütülecek sözleşme
+    var counterContract: UUID? = nil
+    var counterPercent: Int? = nil
+    var counterMessage: String? = nil
 }
 struct RPGPending: Codable {
     var id = UUID()
@@ -72,6 +75,9 @@ struct RPGPending: Codable {
     var skill: String? = nil         // kontrol edilen beceri
     var combatAction: String? = nil  // "ATTACK|hedef"
     var contractID: UUID? = nil
+    var counterContractID: UUID? = nil
+    var counterPercent: Int? = nil
+    var dueRequests: [UUID]? = nil
 }
 struct RPGReceipt: Codable {
     var id = UUID()
@@ -122,6 +128,8 @@ struct RPGState: Codable {
     var boardDay: Int? = nil
     var marketDay: Int? = nil
     var marketUsed: [String:Int]? = nil
+    var contacts: [RPGContact]? = nil     // kime ulaşabildiği (yüz yüze / VEGA / telsiz)
+    var requests: [RPGRequest]? = nil     // VEGA araştırmaları ve rezervasyonlar
     var checkpoint = ""
     var updated = Date()
     var level: Int {
@@ -423,6 +431,8 @@ struct ModelScene: Decodable {
     var present:[String]
     var memory:String
     var offers:[RPGContract]=[]
+    var newContacts:[RPGContact]=[]
+    var findings:[Int:String]=[:]
     enum CodingKeys:String,CodingKey {case narrative,location,combatActive,hostiles,knownNPCs,choices,parallel,notes,items,xpGain,hpDelta,creditsDelta,personalKills,teamKills,present,memory}
     init(narrative:String) {
         self.narrative=narrative;location="";combatActive=false;hostiles=[];knownNPCs=[];choices=[];parallel=[];notes=[];items=[]
@@ -548,10 +558,10 @@ struct ModelScene: Decodable {
             let p=s.choices.filter{draft.personal.contains($0.id)}
             let ordered=draft.personal.compactMap { id in p.first{$0.id==id} }
             let parallel=draft.parallel.compactMap{ id in s.parallelChoices.first{$0.id==id} }
-            let gmOnly = !startScene && !draft.gm.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && ordered.isEmpty && parallel.isEmpty && draft.free.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty && draft.customOperation.isEmpty && flow.isEmpty && !s.combat && draft.contract == nil
+            let gmOnly = !startScene && !draft.gm.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && ordered.isEmpty && parallel.isEmpty && draft.free.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty && draft.customOperation.isEmpty && flow.isEmpty && !s.combat && draft.contract == nil && draft.counterContract == nil
             if s.combat && !startScene && !gmOnly && draft.primary == "ATTACK" && !RPGEngine.visibleHostiles(s).contains(draft.target) {throw RPGError.message("ATTACK için geçerli hedef seç.")}
             if s.combat && draft.primary == "SPECIAL ACTION" && draft.free.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {throw RPGError.message("SPECIAL ACTION açıklaması gerekli.")}
-            if !startScene && !gmOnly && !s.combat && ordered.isEmpty && parallel.isEmpty && draft.free.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty && draft.customOperation.isEmpty && flow.isEmpty && !draft.finishBlock && draft.contract == nil {throw RPGError.message("Bir eylem, diyalog veya GM talimatı gir.")}
+            if !startScene && !gmOnly && !s.combat && ordered.isEmpty && parallel.isEmpty && draft.free.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty && draft.customOperation.isEmpty && flow.isEmpty && !draft.finishBlock && draft.contract == nil && draft.counterContract == nil {throw RPGError.message("Bir eylem, diyalog veya GM talimatı gir.")}
             var command=startScene ? "START GAME — R-000 laboratuvarından açılışı başlat." : ""
             var duration=0
             for c in ordered { command += "\nPERSONAL: \(c.title) [\(c.minutes) dk] \(draft.dialogues[c.id.uuidString] ?? "")"; duration += c.minutes }
@@ -561,8 +571,20 @@ struct ModelScene: Decodable {
             let contract=draft.contract.flatMap{id in s.contracts?.first{$0.id==id && $0.status=="ACCEPTED"}}
             if draft.contract != nil && contract == nil {throw RPGError.message("Sözleşme artık aktif değil.")}
             if let c=contract {command += "\nCONTRACT: \(c.employer) için \"\(c.title)\" görevini yürüt [\(c.code)]";duration += c.minutes}
-            for d in draft.extraDialogues {command += "\nDIALOGUE: \(d)"}
-            if !currentMessage.isEmpty {command += "\nDIALOGUE: \(draft.extraPerson) [\(draft.extraChannel)]: \(currentMessage)"}
+            for d in draft.extraDialogues {command += "\nDIALOGUE: \(d.replacingOccurrences(of:"[AUTO]",with:""))"}
+            if !currentMessage.isEmpty {
+                let ch=draft.extraChannel == "AUTO" ? RPGLiving.channel(for:draft.extraPerson,s) : draft.extraChannel
+                command += "\nDIALOGUE: \(draft.extraPerson) [\(ch)]: \(currentMessage)"
+            }
+            let counter=draft.counterContract.flatMap{id in s.contracts?.first{$0.id==id && $0.status=="OFFERED"}}
+            if draft.counterContract != nil && counter == nil {throw RPGError.message("Teklif artık geçerli değil.")}
+            if let c=counter {
+                if c.negotiated {throw RPGError.message("Bu teklif için zaten karşı teklif verdin.")}
+                let pct=min(25,max(5,draft.counterPercent ?? 10))
+                let ch=RPGLiving.channel(for:c.employer,s)
+                command += "\nCOUNTEROFFER: \(c.employer) [\(ch)]: \"\((draft.counterMessage ?? "").trimmingCharacters(in:.whitespacesAndNewlines))\" — oyuncu \"\(c.title)\" işi için ücretin yaklaşık %\(pct) artırılmasını istiyor."
+                duration += 5
+            }
             if !flow.isEmpty {
                 command += "\nGM FLOW: \(flow). Oyuncu adına söz yazma. END ise önce varsa yazılı son sözü eksiksiz işleyip NPC tepkisini anlat, sonra diyaloğu kapat; yeni soru döngüsü açma. CONTINUE ise oyuncu adına konuşmadan sahneyi sürdür."
                 duration = flow == "CONTINUE" ? 1 : 0
@@ -581,12 +603,20 @@ struct ModelScene: Decodable {
             let contractTitle=draft.contract.flatMap{id in s.contracts?.first{$0.id==id}}
             let risk=combatTurn ? "ORTA" : ((ordered.map(\.risk)+(freeRisky ? ["ORTA"]:[])+(contractTitle.map{[$0.risk]} ?? [])).max{RPGRules.rank($0)<RPGRules.rank($1)} ?? "YOK")
             let skill=combatTurn ? (["ATTACK","FIRING RETREAT"].contains(draft.primary) ? "Ateşli Silahlar" : "Muharebe Yetkinliği") : RPGRules.skill(for:(ordered.map(\.title)+[draft.free]+(contractTitle.map{[$0.title]} ?? [])).joined(separator:" "))
-            let needCheck=combatTurn || RPGRules.rank(risk) >= 2 || contractTitle != nil
-            let threshold=draft.check ? draft.threshold : RPGRules.threshold(risk:risk,skill:skill,state:s)
+            let counterPct=counter.map{_ in min(25,max(5,draft.counterPercent ?? 10))}
+            let negoSkill=(s.skills["İletişim"] ?? 0) >= (s.skills["Diplomasi"] ?? 0) ? "İletişim" : "Diplomasi"
+            let finalRisk=counterPct.map{RPGLiving.counterRisk($0)} ?? risk
+            let finalSkill=counterPct != nil ? negoSkill : skill
+            let needCheck=combatTurn || RPGRules.rank(finalRisk) >= 2 || contractTitle != nil || counterPct != nil
+            let threshold=draft.check ? draft.threshold : RPGRules.threshold(risk:finalRisk,skill:finalSkill,state:s)
             s.pending=RPGEngine.prepare(state:s,command:command,minutes:duration,finish:draft.finishBlock,opening:startScene,gmOnly:gmOnly,check:draft.check || needCheck,threshold:threshold)
-            s.pending?.risk=risk; s.pending?.skill=skill
+            s.pending?.risk=finalRisk; s.pending?.skill=finalSkill
             if combatTurn {s.pending?.combatAction=draft.primary+"|"+draft.target}
             s.pending?.contractID=contractTitle?.id
+            s.pending?.counterContractID=counter?.id; s.pending?.counterPercent=counterPct
+            // Bu eylemin süresi içinde sonuçlanan VEGA araştırmaları sahnede bildirilir.
+            let until=s.minute+duration
+            s.pending?.dueRequests=(s.requests ?? []).filter{$0.kind=="RESEARCH" && $0.status=="PENDING" && $0.dueMinute<=until}.map(\.id)
             // Persist before generation: interruption/retry cannot silently reroll.
             try commit(s)
             status="Karar kayıtlı · sahne ve sonuç üretiliyor…"
@@ -676,15 +706,42 @@ struct ModelScene: Decodable {
             next.lastReceipt=RPGReceipt(command:pending.command,beforeMinute:s.minute,afterMinute:next.minute,beforeTurn:s.turn,afterTurn:next.turn,xpDelta:next.xp-s.xp,hpDelta:next.hp-s.hp,creditsDelta:next.credits-s.credits,locationChanged:next.location != s.location,newNotes:next.notes.count-s.notes.count)
             if !pending.opening && !pending.gmOnly {
                 var list=next.contracts ?? []
+                RPGLiving.ensure(&next)
+                var people=next.contacts ?? []
                 for o in answer.offers.prefix(2) where !list.contains(where:{$0.title==o.title && $0.status=="OFFERED"}) {
                     list.append(o); next.note("ECONOMY","Teklif · \(o.employer) · \(o.title) · \(o.code) · \(o.reward) CR")
+                    if !people.contains(where:{$0.name==o.employer}) {people.append(RPGContact(name:o.employer,role:"İŞVEREN",channel:"VEGA",sinceDay:next.day))}
                 }
+                for c in answer.newContacts where !people.contains(where:{$0.name.lowercased()==c.name.lowercased()}) {
+                    people.append(c); next.note("SOCIAL","Yeni temas · \(c.name) · \(c.role.lowercased()) · \(c.channel)")
+                }
+                next.contacts=Array(people.prefix(40))
+                let o=RPGRules.outcome(state:s,pending:pending)
                 if let cid=pending.contractID, let i=list.firstIndex(where:{$0.id==cid}) {
-                    let o=RPGRules.outcome(state:s,pending:pending)
-                    if o.success {list[i].status="COMPLETED";next.note("ECONOMY","Sözleşme tamamlandı · \(list[i].title) · +\(list[i].reward) CR")}
-                    else if o.critical {list[i].status="FAILED";next.note("ECONOMY","Sözleşme başarısız · \(list[i].title)")}
+                    let before=list[i].progress ?? 0
+                    let after=min(100,max(0,before+RPGLiving.progressDelta(success:o.success,critical:o.critical)))
+                    list[i].progress=after
+                    if after>=100 {list[i].status="COMPLETED";next.note("ECONOMY","Sözleşme tamamlandı · \(list[i].employer) ödedi · \(list[i].title) · +\(list[i].reward) CR")}
+                    else {next.note("OPERATION","Görev ilerleyişi · \(list[i].title) · %\(before) → %\(after)")}
+                }
+                if let cid=pending.counterContractID, let i=list.firstIndex(where:{$0.id==cid}) {
+                    let pct=pending.counterPercent ?? 10, old=list[i].reward
+                    list[i].negotiated=true
+                    if o.success {list[i].reward=Int((Double(old)*(1+Double(pct)/100)).rounded(.toNearestOrAwayFromZero))}
+                    else if o.critical {list[i].status="REJECTED"}
+                    next.note("ECONOMY","Karşı teklif %\(pct) · \(list[i].employer) · "+(o.success ? "kabul · \(old) → \(list[i].reward) CR" : o.critical ? "teklif geri çekildi" : "ret · \(old) CR"))
                 }
                 next.contracts=list
+                if var reqs=next.requests {
+                    for (n,id) in (pending.dueRequests ?? []).enumerated() {
+                        guard let i=reqs.firstIndex(where:{$0.id==id && $0.status=="PENDING"}) else {continue}
+                        let ok=RPGLiving.researchSucceeded(reqs[i])
+                        reqs[i].status=ok ? "DONE":"FAILED"
+                        reqs[i].result=answer.findings[n+1] ?? (ok ? "VEGA bulguyu bildirdi (ayrıntı sahnede)." : "VEGA bir sonuç bulamadı.")
+                        next.note("MESSAGE","VEGA bildirimi · \(reqs[i].text) · \(reqs[i].result)")
+                    }
+                    next.requests=reqs
+                }
             }
             RPGEconomy.refreshBoard(&next)
             next.pending=nil;next.draft=RPGDraft()
@@ -702,11 +759,15 @@ struct ModelScene: Decodable {
     func economy(_ change:(inout RPGState) throws -> String) {
         guard !busy, var s=state else {return}
         guard s.pending == nil else {status="Bekleyen bir karar var; önce onu tamamla.";return}
-        do { RPGEconomy.refreshBoard(&s); let msg=try change(&s); try commit(s); status=msg } catch {status=error.localizedDescription}
+        do { RPGEconomy.refreshBoard(&s); RPGLiving.ensure(&s); let msg=try change(&s); try commit(s); status=msg } catch {status=error.localizedDescription}
     }
     func ensureBoard() {
-        guard let s=state, s.opened, s.pending == nil, s.boardDay != s.day else {return}
-        economy { _ in "Görev panosu güncellendi." }
+        guard let s=state, s.opened, s.pending == nil, s.contacts == nil || (s.contracts ?? []).contains(where:{$0.source=="BOARD" && $0.status=="OFFERED"}) else {return}
+        economy { _ in "Temaslar ve teklifler güncellendi." }
+    }
+    func counterOffer(_ id:UUID,percent:Int,message:String) async {
+        var d=RPGDraft(); d.counterContract=id; d.counterPercent=percent; d.counterMessage=message
+        await execute(d)
     }
     func runContract(_ id:UUID) async {
         var d=RPGDraft(); d.contract=id
@@ -752,7 +813,21 @@ struct ModelScene: Decodable {
         let dice=p.dice.filter{$0.threshold == nil}.map(Self.diceText).joined(separator:"\n")
         let outcome=RPGRules.outcome(state:s,pending:p)
         let contract=p.contractID.flatMap{id in s.contracts?.first{$0.id==id}}
-        let contractBrief=contract.map{c in "\nBu bir sözleşmeli görev: \(c.employer) için \"\(c.title)\". "+(outcome.success ? "Görev tamamlanıyor; işveren işin yapıldığını onaylıyor ve ödemeyi kaydediyor." : (outcome.critical ? "Görev başarısızlıkla sonuçlanıyor ve sözleşme düşüyor." : "Görev bu sefer tamamlanamıyor; daha sonra yeniden denenebilir."))} ?? ""
+        var contractBrief=""
+        if let c=contract {
+            let before=c.progress ?? 0
+            let after=min(100,max(0,before+RPGLiving.progressDelta(success:outcome.success,critical:outcome.critical)))
+            contractBrief="\nBu bir sözleşmeli görev oturumu: \(c.employer) için \"\(c.title)\". İlerleme %\(before) → %\(after). "+(after>=100 ? "Görev bu oturumda TAMAMLANIYOR; işveren (\(RPGLiving.channel(for:c.employer,s)) üzerinden ya da yüz yüze) işi onaylıyor ve ödemeyi hesaba geçiriyor." : (after>before ? "Somut bir aşama ilerliyor ama iş henüz bitmedi; sahne bir sonraki aşamaya bağlanan bir noktada dursun." : "Bu oturumda ilerleme olmuyor ya da bir aksilik işi geriye atıyor."))
+        }
+        if let cid=p.counterContractID, let c=s.contracts?.first(where:{$0.id==cid}) {
+            let pct=p.counterPercent ?? 10
+            contractBrief += "\nKarşı teklif: oyuncu \(c.employer)'dan \"\(c.title)\" için ücretin %\(pct) artırılmasını istiyor. "+(outcome.success ? "\(c.employer) kabul ediyor (kendi karakterine uygun, belki isteksizce)." : (outcome.critical ? "\(c.employer) kırılıyor ya da sinirleniyor ve teklifi geri çekiyor." : "\(c.employer) reddediyor; teklif eski şartlarıyla masada kalıyor."))+" Rakam söyleme."
+        }
+        let due=(p.dueRequests ?? []).compactMap{id in s.requests?.first{$0.id==id}}
+        let dueBrief=due.enumerated().map{i,r in "[\(i+1)] \"\(r.text)\" → "+(RPGLiving.researchSucceeded(r) ? "VEGA somut ve kullanılabilir bir bulguyla dönüyor." : "VEGA erişebildiği kaynaklarda bir şey bulamıyor ya da veri bozuk; bunu dürüstçe söylüyor.")}.joined(separator:"\n")
+        let contactsLine=RPGLiving.contacts(s).map{"\($0.name) (\($0.role.lowercased()), \((s.present ?? []).contains($0.name) ? "yanında" : $0.channel == "Yüz yüze" ? "VEGA üzerinden" : $0.channel))"}.joined(separator:", ")
+        let lastChronicle=s.notes.lastIndex{$0.category=="CHRONICLE"} ?? -1
+        let recentComms=s.notes.enumerated().filter{$0.offset>lastChronicle && ["ECONOMY","MESSAGE"].contains($0.element.category)}.map{"- "+$0.element.text}.suffix(6).joined(separator:"\n")
         let activeContracts=(s.contracts ?? []).filter{$0.status=="ACCEPTED"}.map{"\($0.employer): \($0.title)"}.joined(separator:"; ").nilIfEmpty ?? "yok"
         // Oyuncunun kendi ağzından söyledikleri: NPC'lerin onun hakkında bilebileceği tek kaynak.
         let pastActions=s.notes.filter{$0.category=="CHRONICLE"}.compactMap{$0.text.components(separatedBy:"\n").first}
@@ -778,7 +853,10 @@ struct ModelScene: Decodable {
         MOTORUN KESİN KARARI (oyun motoru hesapladı; değiştirme, yumuşatma, sayı söyleme):
         \(outcome.narratorBrief)\(contractBrief)
 
-        EKONOMİ: Oyuncunun \(s.credits) CR'si var. Aktif sözleşmeler: \(activeContracts). Ücret ve fiyatları motor belirler; NPC'ler rakam uydurmaz, ücret konuşulurken "ücreti yönetimle/kayıtla netleştiririz" gibi davranır.
+        TEMASLAR (oyuncunun ulaşabildiği kişiler; listede olmayan biriyle iletişim kuramaz, uzaktakilerle yalnızca VEGA/telsiz üzerinden konuşur): \(contactsLine)
+        \(recentComms.isEmpty ? "" : "SON TURDAN BERİ OYUNCUNUN YAPTIĞI İLETİŞİM/İŞLEMLER (sahnede doğal biçimde yansıt; VEGA aracılık ettiyse VEGA'nın bunu bildirmesi gibi):\n"+recentComms)
+        \(dueBrief.isEmpty ? "" : "BU SAHNEDE SONUÇLANAN VEGA ARAŞTIRMALARI (VEGA bulguyu sahnede bildirir; sonucu motor belirledi):\n"+dueBrief)
+        EKONOMİ: Oyuncunun \(s.credits) CR'si var. Gerçekçi ol: ortada bir işveren, kurum veya satıcıyla temas yokken para, iş ya da ödeme ortaya çıkmaz. Aktif sözleşmeler: \(activeContracts). Ücret ve fiyatları motor belirler; NPC'ler rakam uydurmaz, ücret konuşulurken "ücreti yönetimle/kayıtla netleştiririz" gibi davranır.
 
         OYUNCUNUN ŞİMDİYE KADAR YAPTIKLARI VE SÖYLEDİKLERİ (eskiden yeniye):
         \(disclosed)
@@ -799,7 +877,9 @@ struct ModelScene: Decodable {
         DÜŞMAN: <şu an görünen düşman yaratıklar, virgülle; yoksa boş>
         EŞYA: <oyuncunun bu sahnede eline gerçekten geçen ya da kaybettiği eşya, örn. +Fener, -Anahtar kart; yoksa boş>
         ÖZET: <bu sahnede ne olduğunu ve kimin neyi öğrendiğini anlatan tek kısa cümle>
-        İŞ: <bir NPC bu sahnede oyuncuya AÇIKÇA ücretli bir iş teklif ettiyse: işveren | görev | kademe C00–C05 (rutin…stratejik) | normal/geniş | normal/acil; yoksa boş>
+        İŞ: <bir NPC/kurum bu sahnede oyuncuya AÇIKÇA ücretli bir iş teklif ettiyse: işveren | görev | kademe C00–C05 (rutin…stratejik) | normal/geniş | normal/acil; yoksa boş. Elara gibi kendi derdindeki biri durup dururken ücretli iş vermez.>
+        TEMAS: <oyuncu bu sahnede birine sonradan da ulaşabileceği bir iletişim kanalı kurduysa: isim | rol (işveren/satıcı/yetkili/müttefik/diğer) | kanal (VEGA/telsiz/yüz yüze); yoksa boş>
+        BULGU: <yukarıda numaralı VEGA araştırması varsa her biri için ayrı satır: numara | bulgunun tek cümlelik özeti; yoksa boş>
         ### SEÇENEKLER
         - eylem | dakika | risk | kişi
         3–5 seçenek yaz. Risk: YOK, DÜŞÜK, ORTA, YÜKSEK, KRİTİK. Kişi yoksa boş bırak. Seçenekler bu ana özel ve somut olsun; "çevreyi incele", "bekle" gibi genel kalıplar yok; en az biri cesur/riskli, en az biri bir karakterle konuşmak. Seçenekler oyuncunun bilmediği bilgiyi varsaymasın ve oyuncunun adını, mesleğini ya da geçmişini söyletmesin.
@@ -838,8 +918,15 @@ struct ModelScene: Decodable {
         }
         scene.xpGain=outcome.xp
         scene.hpDelta=max(outcome.hp,-s.hp)
-        scene.creditsDelta=outcome.credits+((outcome.success ? contract?.reward : nil) ?? 0)
+        let completes=contract.map{min(100,($0.progress ?? 0)+RPGLiving.progressDelta(success:outcome.success,critical:outcome.critical)) >= 100} ?? false
+        scene.creditsDelta=outcome.credits+(completes ? contract?.reward ?? 0 : 0)
         if let line=footer["İŞ"] ?? footer["IS"], let offer=RPGEconomy.storyOffer(line,day:s.day) {scene.offers=[offer]}
+        if let line=footer["TEMAS"], !line.isEmpty, let c=RPGLiving.contact(from:line,day:s.day) {scene.newContacts=[c]}
+        for raw in parts.status.components(separatedBy:.newlines) where RPGCodex.norm(raw).hasPrefix("bulgu") {
+            let body=raw.split(separator:":",maxSplits:1).dropFirst().first.map(String.init) ?? ""
+            let f=body.components(separatedBy:"|").map{$0.trimmingCharacters(in:.whitespaces)}
+            if f.count>=2, let n=Int(f[0].filter(\.isNumber)) {scene.findings[n]=String(f[1].prefix(300))}
+        }
         scene.personalKills=outcome.kills; scene.teamKills=outcome.kills
         let actionLine=p.command.components(separatedBy:"\n").filter{!$0.isEmpty}.map{$0.replacingOccurrences(of:"PERSONAL: ",with:"").replacingOccurrences(of:"FREE ACTION: ",with:"")}.joined(separator:"; ")
         let summary=(footer["ÖZET"] ?? footer["OZET"] ?? "").trimmingCharacters(in:.whitespaces)

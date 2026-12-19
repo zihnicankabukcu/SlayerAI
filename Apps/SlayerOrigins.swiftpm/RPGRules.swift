@@ -99,6 +99,7 @@ enum RPGRules {
         } else if !p.opening && !p.gmOnly {
             o.xp = rk >= 1 ? 3 : 1
         }
+        if p.counterContractID != nil { o.hp = 0; o.xp = min(o.xp, 5) }   // pazarlık yaralamaz
         o.narratorBrief = brief(o, risk: risk, check: check != nil, combat: p.combatAction != nil)
         return o
     }
