@@ -721,17 +721,26 @@ struct ModelScene: Decodable {
         \(p.command)
 
         GÖREV: Bu eylemin sonucunu anlatan YENİ sahneyi yaz: 2–4 kısa paragraf, Türkçe, en fazla ~250 kelime. Oyuncuya \"sen\" diye hitap et (\"Oyuncu\" kelimesini kullanma). Oyuncunun ağzından söz yazma; yalnızca NPC'ler konuşur. Her cümle yeni bir şey anlatsın; hiçbir cümleyi tekrar etme. Önemli bir soru, teklif veya tehlike anında dur.
-        KESİN KURALLAR: Sadece sahnenin kendisini yaz. Oyuncuya oyun dışı soru sorma ("ne yapacaksın?" yok), seçenek listesi yazma. Markdown kullanma: ** yok, --- yok, başlık yok. Konuşma satırı biçimi tam olarak: ELARA: "söz". Oyuncunun adı Zihnican'dır; NPC'ler bu adı ancak oyuncu kendini tanıttıysa bilir ve doğru yazar. Bilmediğin dünya bilgisini (tarih, yıl, olay) uydurma; belirsiz bırak.
+        KESİN KURALLAR: Sadece sahnenin kendisini yaz. Oyuncuya oyun dışı soru sorma ("ne yapacaksın?" yok). Markdown kullanma: ** yok, --- yok, başlık yok. Konuşma satırı biçimi tam olarak: ELARA: "söz". Oyuncunun adı Zihnican'dır; NPC'ler bu adı ancak oyuncu kendini tanıttıysa bilir ve doğru yazar. Bilmediğin dünya bilgisini (tarih, yıl, olay) uydurma; belirsiz bırak.
+        SAHNEDEN SONRA, ayrı bir satırda tam olarak "### SEÇENEKLER" yaz ve altına bu ana özel 3–5 somut eylem ekle; her biri tek satır, biçim: - eylem | dakika | risk | kişi
+        Risk şunlardan biri: YOK, DÜŞÜK, ORTA, YÜKSEK, KRİTİK. Kişi yoksa boş bırak. Eylemler sahnede olanlara, karakterlere ve tehlikeye doğrudan bağlı olsun; "çevreyi incele", "bekle" gibi genel kalıplardan kaçın; en az biri cesur/riskli, en az biri bir karakterle konuşmak olsun.
         """
         liveScene=""
         status="Sahne yazılıyor…"
         let speakerNames=cast+codex.characters().filter{cast.contains($0.name)}.flatMap(\.aliases)
-        let raw=try await ai.stream(system:system,messages:[.user(prompt)],maxTokens:900,onText:{[weak self] t in self?.liveScene=NarrativeText.tidy(NarrativeText.dedupe(t),speakerNames:speakerNames)},stopWhen:{NarrativeText.repeats($0) >= 2})
-        let narrative=NarrativeText.tidy(NarrativeText.dedupe(raw),speakerNames:speakerNames)
+        // Bulut modelleri nadiren döngüye girer; koruma yalnızca gerçek döngüde (4+ tekrar) devreye girer.
+        let raw=try await ai.stream(system:system,messages:[.user(prompt)],maxTokens:1100,
+                                    onText:{[weak self] t in self?.liveScene=NarrativeText.tidy(NarrativeText.dedupe(NarrativeText.split(t).scene),speakerNames:speakerNames)},
+                                    stopWhen:{NarrativeText.repeats(NarrativeText.split($0).scene) >= 4})
+        let parts=NarrativeText.split(raw)
+        let narrative=NarrativeText.trimToSentence(NarrativeText.tidy(NarrativeText.dedupe(parts.scene),speakerNames:speakerNames))
+        let narratorChoices=NarrativeText.parseChoices(parts.choices)
         guard !narrative.isEmpty else {throw RPGError.message("Model boş sahne döndürdü.")}
         if p.gmOnly {var a=ModelScene(narrative:narrative);a.present=cast;return a}
         var scene=await extract(narrative:narrative,state:s,cast:cast)
         scene.narrative=narrative
+        // Sahneyi yazan model seçenekleri de yazdıysa onlar kullanılır (sahneye en uygun olanlar).
+        if !narratorChoices.isEmpty {scene.choices=narratorChoices}
         if scene.present.isEmpty {scene.present=cast}
         return scene
     }
@@ -744,19 +753,23 @@ struct ModelScene: Decodable {
         SCENE:
         \(narrative)
         """
+        var lastError="bilinmeyen"
         for attempt in 0..<2 {
-            status=attempt == 0 ? "Seçenekler ve kayıt çıkarılıyor…" : "Çıkarım bozuktu · yeniden deneniyor…"
-            if let raw=try? await ai.respond(system:system,prompt:attempt == 0 ? prompt:prompt+"\n\nOUTPUT VALID JSON ONLY.",maxTokens:700,utility:true),
-               let scene=try? ModelScene.parse(raw) {
-                var out=scene
+            status=attempt == 0 ? "Kayıt çıkarılıyor…" : "Çıkarım bozuktu · yeniden deneniyor…"
+            do {
+                let raw=try await ai.respond(system:system,prompt:attempt == 0 ? prompt:prompt+"\n\nOUTPUT VALID JSON ONLY.",maxTokens:700,utility:true)
+                var out=try ModelScene.parse(raw)
                 if out.choices.filter({!$0.title.isEmpty}).isEmpty {out.choices=Self.fallbackChoices(cast)}
                 return out
+            } catch {
+                lastError=error.localizedDescription
             }
         }
         var fallback=ModelScene(narrative:narrative)
         fallback.present=cast
         fallback.choices=Self.fallbackChoices(cast)
-        fallback.notes=[ModelNote(category:"UNCERTAINTY",text:"Seçenekler otomatik çıkarılamadı; serbest eylem kullanılabilir.")]
+        fallback.notes=[ModelNote(category:"UNCERTAINTY",text:"Kayıt çıkarımı başarısız (\(String(lastError.prefix(160)))). Sahne korundu.")]
+        status="Uyarı: kayıt çıkarımı başarısız — \(String(lastError.prefix(120)))"
         return fallback
     }
     private static func fallbackChoices(_ cast:[String])->[ModelChoice] {

@@ -7,16 +7,16 @@ import SwiftUI
 struct OriginsTheme {
     var combat: Bool
 
-    static let background = Color(red: 0.018, green: 0.020, blue: 0.022)
-    static let panel = Color(red: 0.050, green: 0.054, blue: 0.058)
-    static let panelHigh = Color(red: 0.075, green: 0.080, blue: 0.085)
-    static let text = Color(red: 0.90, green: 0.88, blue: 0.84)
-    static let dim = Color(red: 0.56, green: 0.56, blue: 0.53)
-    static let amber = Color(red: 0.96, green: 0.66, blue: 0.26)
-    static let phosphor = Color(red: 0.50, green: 0.96, blue: 0.70)
-    static let blood = Color(red: 0.92, green: 0.16, blue: 0.10)
-    static let ember = Color(red: 1.00, green: 0.50, blue: 0.10)
-    static let gold = Color(red: 0.98, green: 0.80, blue: 0.30)
+    static let background = Color(red: 0.070, green: 0.076, blue: 0.090)
+    static let panel = Color(red: 0.115, green: 0.124, blue: 0.145)
+    static let panelHigh = Color(red: 0.155, green: 0.165, blue: 0.190)
+    static let text = Color(red: 0.97, green: 0.96, blue: 0.94)
+    static let dim = Color(red: 0.70, green: 0.71, blue: 0.74)
+    static let amber = Color(red: 1.00, green: 0.71, blue: 0.28)
+    static let phosphor = Color(red: 0.35, green: 1.00, blue: 0.72)
+    static let blood = Color(red: 1.00, green: 0.24, blue: 0.18)
+    static let ember = Color(red: 1.00, green: 0.56, blue: 0.16)
+    static let gold = Color(red: 1.00, green: 0.84, blue: 0.32)
 
     var accent: Color { combat ? Self.blood : Self.amber }
     var accent2: Color { combat ? Self.ember : Self.phosphor }
@@ -44,12 +44,13 @@ struct OriginsTheme {
 struct HUDFrame: ViewModifier {
     var accent: Color
     var fill: Color = OriginsTheme.panel
-    var corner: CGFloat = 4
+    var corner: CGFloat = 10
     func body(content: Content) -> some View {
         content
-            .background(fill.opacity(0.92), in: RoundedRectangle(cornerRadius: corner))
-            .overlay(RoundedRectangle(cornerRadius: corner).strokeBorder(accent.opacity(0.18), lineWidth: 1))
-            .overlay(CornerBrackets().stroke(accent.opacity(0.85), lineWidth: 1.5))
+            .background(LinearGradient(colors: [fill.opacity(0.98), fill.opacity(0.88)], startPoint: .top, endPoint: .bottom),
+                        in: RoundedRectangle(cornerRadius: corner))
+            .overlay(RoundedRectangle(cornerRadius: corner).strokeBorder(accent.opacity(0.28), lineWidth: 1))
+            .overlay(CornerBrackets().stroke(accent.opacity(0.9), lineWidth: 1.5).padding(1))
     }
 }
 
@@ -75,17 +76,13 @@ struct ScreenAtmosphere: View {
     var combat: Bool
     var body: some View {
         ZStack {
-            Canvas { ctx, size in
-                var y: CGFloat = 0
-                while y < size.height {
-                    ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 1)), with: .color(.white.opacity(0.018)))
-                    y += 3
-                }
-            }
-            RadialGradient(colors: [.clear, .black.opacity(0.55)], center: .center, startRadius: 280, endRadius: 1100)
+            // Hafif renkli ışık: keşifte sıcak kehribar, çatışmada kızıl.
+            RadialGradient(colors: [(combat ? OriginsTheme.blood : OriginsTheme.amber).opacity(0.10), .clear],
+                           center: .topLeading, startRadius: 0, endRadius: 900)
+            RadialGradient(colors: [(combat ? OriginsTheme.ember : OriginsTheme.phosphor).opacity(0.06), .clear],
+                           center: .bottomTrailing, startRadius: 0, endRadius: 900)
             if combat {
-                LinearGradient(colors: [OriginsTheme.blood.opacity(0.16), .clear], startPoint: .top, endPoint: .center)
-                LinearGradient(colors: [.clear, OriginsTheme.blood.opacity(0.10)], startPoint: .center, endPoint: .bottom)
+                LinearGradient(colors: [OriginsTheme.blood.opacity(0.14), .clear], startPoint: .top, endPoint: .center)
             }
         }
         .ignoresSafeArea()
@@ -98,13 +95,11 @@ struct TerminalButtonStyle: ButtonStyle {
     var accent: Color
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-            .textCase(.uppercase)
-            .tracking(1)
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .font(.system(size: 15, weight: .semibold))
+            .padding(.horizontal, 14).padding(.vertical, 9)
             .foregroundStyle(accent)
-            .background(accent.opacity(configuration.isPressed ? 0.22 : 0.08), in: RoundedRectangle(cornerRadius: 3))
-            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(accent.opacity(0.45), lineWidth: 1))
+            .background(accent.opacity(configuration.isPressed ? 0.30 : 0.14), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(accent.opacity(0.5), lineWidth: 1))
     }
 }
 
@@ -113,12 +108,12 @@ struct PrimeButtonStyle: ButtonStyle {
     var theme: OriginsTheme
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 17, weight: .heavy, design: .monospaced))
-            .tracking(3)
+            .font(.system(size: 18, weight: .heavy))
+            .tracking(1.5)
             .foregroundStyle(.black)
             .padding(.vertical, 15).frame(maxWidth: .infinity)
             .background(LinearGradient(colors: [theme.accent, theme.accent2], startPoint: .leading, endPoint: .trailing),
-                        in: RoundedRectangle(cornerRadius: 4))
+                        in: RoundedRectangle(cornerRadius: 12))
             .shadow(color: theme.accent.opacity(configuration.isPressed ? 0.2 : 0.55), radius: 14)
             .scaleEffect(configuration.isPressed ? 0.985 : 1)
     }
@@ -132,7 +127,7 @@ struct HUDLabel: View {
     var body: some View {
         HStack(spacing: 6) {
             if let icon { Image(systemName: icon).font(.system(size: 11, weight: .bold)) }
-            Text(text).font(.system(size: 11, weight: .bold, design: .monospaced)).tracking(2.2)
+            Text(text).font(.system(size: 12, weight: .bold)).tracking(1.2)
         }
         .foregroundStyle(color)
         .textCase(.uppercase)

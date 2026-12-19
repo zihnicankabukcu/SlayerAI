@@ -54,12 +54,12 @@ struct GameView: View {
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("SLAYER ORIGINS")
-                    .font(.system(size: 30, weight: .black, design: .monospaced))
-                    .tracking(6)
+                    .font(.system(size: 32, weight: .black))
+                    .tracking(3)
                     .foregroundStyle(LinearGradient(colors: [theme.accent, theme.accent2], startPoint: .leading, endPoint: .trailing))
                     .shadow(color: theme.accent.opacity(0.55), radius: 10)
                 Text(combat ? "UAC // ÇATIŞMA PROTOKOLÜ AKTİF" : "UAC // PROMETHEUS PRIME // R-001")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced)).tracking(2.5)
+                    .font(.system(size: 12, weight: .semibold)).tracking(1.5)
                     .foregroundStyle(OriginsTheme.dim)
             }
             Spacer()
@@ -136,7 +136,7 @@ struct GameView: View {
             Text("DOOM: SLAYER ORIGINS\(rpg.version.isEmpty ? "" : " — " + rpg.version)")
                 .font(.system(size: 26, weight: .heavy, design: .monospaced)).foregroundStyle(OriginsTheme.blood)
             Text("Dosyalar › iPad'imde › DOOM RPG klasörüne SAVE1.txt dosyanı koy ve klasörü seç. Bir üst klasör seçersen uygulama içinde DOOM RPG klasörünü oluşturur. Kayıt varsa açılır; yeni kampanya yalnızca CLEAN START ile başlar.")
-                .font(.system(.body, design: .serif)).foregroundStyle(OriginsTheme.text.opacity(0.85)).lineSpacing(5)
+                .font(.body).foregroundStyle(OriginsTheme.text.opacity(0.9)).lineSpacing(5)
             if !ai.isReady {
                 Label(ai.readinessHint, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(OriginsTheme.ember)
                 Button("Yapay zekâ ayarlarını aç") { settingsOpen = true }.buttonStyle(TerminalButtonStyle(accent: OriginsTheme.ember))
@@ -162,7 +162,7 @@ struct GameView: View {
                 let on = selection.wrappedValue == item
                 Button { selection.wrappedValue = item } label: {
                     VStack(spacing: 6) {
-                        Text(item).font(.system(size: 12, weight: .bold, design: .monospaced)).tracking(2)
+                        Text(item).font(.system(size: 14, weight: .bold)).tracking(1)
                             .foregroundStyle(on ? theme.accent : OriginsTheme.dim)
                         Rectangle().fill(on ? theme.accent : Color.white.opacity(0.08)).frame(height: on ? 2 : 1)
                             .shadow(color: on ? theme.accent : .clear, radius: 4)
@@ -188,7 +188,7 @@ struct GameView: View {
                         switch section {
                         case "SAHNE":
                             sceneCard(s)
-                            if let r = s.lastReceipt { receiptCard(r) }
+                            if let r = s.lastReceipt, r.xpDelta != 0 || r.hpDelta != 0 || r.creditsDelta != 0 || r.locationChanged { receiptCard(r) }
                             panel("Son olaylar", OriginsTheme.dim) { notes(s, ["WORLD", "MESSAGE", "ARRIVAL", "SUMMARY"]) }
                         case "KARAKTER":
                             hud(s)
@@ -235,7 +235,7 @@ struct GameView: View {
                     .font(.system(size: 12, weight: .semibold, design: .monospaced)).foregroundStyle(theme.accent2)
             }
             Text(s.location)
-                .font(.system(size: 19, weight: .semibold, design: .serif))
+                .font(.system(size: 21, weight: .bold))
                 .foregroundStyle(OriginsTheme.text)
             HStack(spacing: 10) {
                 Text("SLAYER ORIGINS\(rpg.version.isEmpty ? "" : " · " + rpg.version)").foregroundStyle(OriginsTheme.blood.opacity(0.85))
@@ -250,8 +250,8 @@ struct GameView: View {
         Text(text).font(.system(size: 11, weight: .bold, design: .monospaced)).tracking(1.5)
             .padding(.horizontal, 8).padding(.vertical, 4)
             .foregroundStyle(color)
-            .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 2))
-            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(color.opacity(0.4), lineWidth: 1))
+            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(color.opacity(0.45), lineWidth: 1))
     }
 
     private func meters(_ s: RPGState) -> some View {
@@ -313,17 +313,17 @@ struct GameView: View {
                         HStack(alignment: .top, spacing: 12) {
                             Rectangle().fill(color).frame(width: 3).shadow(color: color.opacity(0.8), radius: 4)
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(speaker).font(.system(size: 11, weight: .heavy, design: .monospaced)).tracking(2.5).foregroundStyle(color)
+                                Text(speaker).font(.system(size: 13, weight: .heavy)).tracking(1.5).foregroundStyle(color)
                                 Text(String(line[line.index(after: split)...]).trimmingCharacters(in: .whitespaces))
-                                    .font(.system(size: 17, design: .serif)).lineSpacing(5).textSelection(.enabled)
+                                    .font(.system(size: 18)).lineSpacing(5).textSelection(.enabled)
                             }
                         }
                         .padding(.vertical, 10).padding(.trailing, 10).padding(.leading, 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(color.opacity(0.06))
+                        .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                     } else {
-                        Text(line).font(.system(size: 17, design: .serif)).lineSpacing(7)
-                            .foregroundStyle(OriginsTheme.text.opacity(0.92))
+                        Text(line).font(.system(size: 18)).lineSpacing(7)
+                            .foregroundStyle(OriginsTheme.text)
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -424,7 +424,7 @@ struct GameView: View {
             HStack(spacing: 10) {
                 if s.combat { PulseDot(color: OriginsTheme.blood) }
                 Text(s.combat ? "MUHAREBE" : "KARAR MERKEZİ")
-                    .font(.system(size: 18, weight: .black, design: .monospaced)).tracking(4)
+                    .font(.system(size: 20, weight: .black)).tracking(2)
                     .foregroundStyle(theme.accent).shadow(color: theme.accent.opacity(0.5), radius: 6)
                 Spacer()
                 if s.pending == nil && s.opened && !s.combat && s.hp > 0 {
@@ -496,10 +496,10 @@ struct GameView: View {
                         .font(.system(size: 13, weight: .heavy, design: .monospaced))
                         .frame(width: 34, height: 34)
                         .foregroundStyle(selected ? Color.black : accent)
-                        .background(selected ? accent : accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
-                        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(accent.opacity(0.5), lineWidth: 1))
+                        .background(selected ? accent : accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(accent.opacity(0.5), lineWidth: 1))
                     VStack(alignment: .leading, spacing: 7) {
-                        Text(c.title).font(.system(size: 16, weight: .semibold)).foregroundStyle(OriginsTheme.text)
+                        Text(c.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(OriginsTheme.text)
                             .multilineTextAlignment(.leading)
                         HStack(spacing: 10) {
                             Label("\(c.minutes) dk", systemImage: "clock").foregroundStyle(OriginsTheme.dim)
@@ -516,8 +516,8 @@ struct GameView: View {
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(selected ? accent.opacity(0.10) : Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 4))
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(selected ? accent.opacity(0.9) : Color.white.opacity(0.07), lineWidth: selected ? 1.5 : 1))
+                .background(selected ? accent.opacity(0.16) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? accent.opacity(0.95) : Color.white.opacity(0.10), lineWidth: selected ? 1.5 : 1))
                 .shadow(color: selected ? accent.opacity(0.35) : .clear, radius: 8)
                 .contentShape(Rectangle())
             }
@@ -528,11 +528,18 @@ struct GameView: View {
 
     private func normalPanel(_ s: RPGState) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            panel("Eylemler", theme.accent) {
-                if s.choices.isEmpty { Text("Hazır seçenek yok. Serbest eylemle kendi kararını yaz.").font(.caption).foregroundStyle(OriginsTheme.dim) }
-                ForEach(Array(s.choices.enumerated()), id: \.element.id) { i, c in choiceCard(c, s, parallel: false, index: i) }
-                editor("Serbest eylem", $draft.free)
+            panel("Ne yapıyorsun?", theme.accent2) {
+                TextField("Ne yaptığını ya da ne söylediğini kendi sözlerinle yaz…", text: $draft.free, axis: .vertical)
+                    .lineLimit(2...6)
+                    .font(.system(size: 17))
+                    .padding(12)
+                    .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.accent2.opacity(0.35), lineWidth: 1))
                 if !draft.free.isEmpty { Stepper("Tahmini süre: \(draft.freeMinutes) dk", value: $draft.freeMinutes, in: 5...360, step: 5).font(.callout) }
+            }
+            panel("Öneriler", theme.accent) {
+                if s.choices.isEmpty { Text("Bu an için öneri yok; yukarıya kendi hamleni yaz.").font(.caption).foregroundStyle(OriginsTheme.dim) }
+                ForEach(Array(s.choices.enumerated()), id: \.element.id) { i, c in choiceCard(c, s, parallel: false, index: i) }
             }
             if !s.parallelChoices.isEmpty || !draft.customOperation.isEmpty {
                 panel("Paralel operasyonlar", Color(red: 0.45, green: 0.70, blue: 1.0)) {
@@ -676,8 +683,8 @@ struct GameView: View {
                 .frame(minHeight: height, maxHeight: height + 50)
                 .scrollContentBackground(.hidden)
                 .padding(6)
-                .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 3))
-                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
         }
     }
 
