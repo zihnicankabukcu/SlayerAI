@@ -672,6 +672,9 @@ struct GameView: View {
             if s.hp == 0 && s.criticalHealth == "DOWN" {
                 Text("YERDE · KAN KAYBI").font(.title.bold()).foregroundStyle(OriginsTheme.blood)
                 Button("Kritik bekleme · kan kaybı kontrolü") { rpg.criticalWait() }.disabled(rpg.busy)
+                Button("Mümkünse fiziksel yardım iste") {rpg.criticalWait(requestAid:true)}.disabled(rpg.busy)
+            } else if s.hp==0 && s.criticalHealth=="STABILIZED" {
+                Text("STABILIZED · HP 0 · İleri tıbbi yardım gerekiyor").foregroundStyle(OriginsTheme.gold)
             } else if s.hp == 0 {
                 Text("PERMANENT DEATH").font(.system(size: 34, weight: .black, design: .monospaced)).foregroundStyle(OriginsTheme.blood)
                     .shadow(color: OriginsTheme.blood, radius: 12)
@@ -690,6 +693,15 @@ struct GameView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if s.combat { combatPanel(s) } else if s.autonomousFlow == true { flowPanel(s) } else { normalPanel(s) }
+                        if !s.combat {
+                            DisclosureGroup("Fizyoloji / rutin") {
+                                let phys=s.physiology ?? RPGPhysiology()
+                                Text("Açlık \(phys.hunger) · Susuzluk \(phys.thirst) · Uyku ihtiyacı \(phys.sleepNeed) · Yorgunluk \(phys.physicalFatigue) · EN \(s.energy ?? 100)").font(.caption)
+                                ForEach(["Dinlen 5 dk","Dinlen 30 dk","Öğün","Su","Medkit","Zırh onar","Kalkan şarj"],id:\.self) { action in
+                                    Button(action) {rpg.routine(action)}.buttonStyle(TerminalButtonStyle(accent: theme.accent2))
+                                }
+                            }
+                        }
                         panel("GM talimatı", OriginsTheme.dim) {
                             editor("Oyun dışı talimat", $draft.gm)
                             DisclosureGroup("Geliştirici: manuel zar denetimi") {

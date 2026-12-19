@@ -139,6 +139,9 @@ struct RPGState: Codable {
     var enemyHealth: [String:Int]? = nil
     var statBank: RPGStatBank? = nil
     var criticalHealth: String? = nil
+    var treatmentRounds: Int? = nil
+    var treatmentActor: String? = nil
+    var physiology: RPGPhysiology? = nil
     var jobs: [RPGIndependentJob]? = nil
     var worldEvents: [RPGWorldEvent]? = nil
     var witnessMemory: [RPGWitnessMemory]? = nil
@@ -564,17 +567,61 @@ struct ModelScene: Decodable {
         do { let name=try disk.archiveSave(); reload(); if canStart {status="Eski kayıt \(name) olarak yedeklendi. SAVE1 \(version) ile yeni kampanya başlatılabilir."} }
         catch { status="Yedekleme başarısız; hiçbir dosya değişmedi. \(error.localizedDescription)" }
     }
-    func criticalWait() {
+    func criticalWait(requestAid:Bool=false) {
         guard !busy else {return}
         do {
             guard var s=try disk.load(),s.hp==0,s.criticalHealth=="DOWN",s.pending==nil,s.revision==state?.revision else {return}
+            var patient=s.physiology ?? RPGPhysiology()
+            if requestAid && s.treatmentActor==nil {
+                let actor=(s.present ?? []).first{ name in
+                    RPGLiving.contacts(s).contains{$0.name==name && $0.role=="MÜTTEFİK"}
+                    && !["vega","red queen"].contains(RPGCodex.norm(name))
+                }
+                if let actor,let kit=RPGPhysiology.item(s.inventory,ids:["MED01","MED02"],aliases:["standart medkit","gelismis medkit"]) {
+                    let decision=Int.random(in:1...100)
+                    s.dice.append(RPGDie(id:s.dice.count+1,subject:"AID: "+actor,threshold:35,value:decision,minute:s.minute))
+                    if decision>=35 {
+                        RPGPhysiology.consume(kit,inventory:&s.inventory);s.treatmentActor=actor
+                        s.note("WORLD","Müdahale başladı · "+actor+" · "+kit)
+                    }
+                }
+            }
+            let treatment=s.treatmentActor.map{(s.present ?? []).contains($0)} ?? false
+            if !treatment {s.treatmentRounds=0;s.treatmentActor=nil}
             let roll=Int.random(in:1...100)
+            let interval=s.combat ? (s.halfRound==true ? 1:0):30
+            patient.advance(interval,combat:s.combat,damage:0);s.physiology=patient
             s.minute += s.combat ? (s.halfRound==true ? 1:0):30
             if s.combat {s.halfRound = !(s.halfRound ?? false);s.round+=1}
-            s.dice.append(RPGDie(id:s.dice.count+1,subject:"BLEED untreated distribution (1...35 death)",threshold:nil,value:roll,minute:s.minute))
-            if roll<=35 {s.criticalHealth="DEAD";s.combat=false;s.round=0;s.note("WORLD","PERMANENT DEATH · BLEED CHECK \(s.dice.count)");s.scene+="\n\nKan kaybı ölümcül oldu."}
-            else {s.note("WORLD","BLEED CHECK \(s.dice.count) · hayatta");s.scene+="\n\nKan kaybı sürüyor. Henüz hayattasın."}
+            s.dice.append(RPGDie(id:s.dice.count+1,subject:treatment ? "BLEED treated distribution (1...10 death)":"BLEED untreated distribution (1...35 death)",threshold:nil,value:roll,minute:s.minute))
+            if roll<=(treatment ? 10:35) {s.criticalHealth="DEAD";s.combat=false;s.round=0;s.note("WORLD","PERMANENT DEATH · BLEED CHECK \(s.dice.count)");s.scene+="\n\nKan kaybı ölümcül oldu."}
+            else {
+                if treatment {s.treatmentRounds=(s.treatmentRounds ?? 0)+1}
+                if (s.treatmentRounds ?? 0)>=2 {
+                    s.criticalHealth="STABILIZED";s.note("WORLD","STABILIZED · HP0; ileri tıbbi yardım gerekiyor.")
+                    s.scene+="\n\nKan kaybı kontrol altına alındı; hâlâ ayağa kalkamıyorsun."
+                } else {s.note("WORLD","BLEED CHECK \(s.dice.count) · hayatta");s.scene+="\n\nKan kaybı sürüyor. Henüz hayattasın."}
+            }
             try commit(s)
+        } catch {status=error.localizedDescription}
+    }
+    func routine(_ action:String) {
+        guard !busy else {return}
+        do {
+            guard var s=try disk.load(),s.opened,!s.combat,s.pending==nil,s.hp>0,s.revision==state?.revision else {throw RPGError.message("Rutin şu anda mümkün değil.")}
+            let old=s
+            let minutes=try RPGPhysiology.perform(action,state:&s)
+            let pending=RPGEngine.prepare(state:old,command:"ROUTINE: "+action,minutes:minutes,finish:false,opening:false,gmOnly:false,check:false,threshold:0)
+            s.minute+=minutes;s.dice+=pending.dice
+            RPGWorldLedger.advance(&s,pending:pending)
+            s.note("PHYSIOLOGY",action+" · "+String(minutes)+" dk")
+            s.scene+="\n\n"+action+" tamamlandı."
+            if s.block != old.block || s.day != old.day {s.completed+=1;s.turn=s.completed+1}
+            RPGEconomy.refreshBoard(&s)
+            try commit(s)
+            if s.completed>old.completed && s.completed.isMultiple(of:10) {
+                do {status="Rutin tamamlandı · "+(try disk.chainCheckpoint(s))+" doğrulandı."} catch {status="Rutin kayıtlı; checkpoint hatası: "+error.localizedDescription}
+            }
         } catch {status=error.localizedDescription}
     }
     func manualCheckpoint() {
@@ -773,6 +820,9 @@ struct ModelScene: Decodable {
                       (0...100000).contains(answer.xpGain), (-next.hp...0).contains(min(0,answer.hpDelta)), absBound(answer.hpDelta,max(100,next.maxHP)), absBound(answer.creditsDelta,100000), answer.creditsDelta >= -next.credits,
                       (0...100).contains(answer.personalKills), (answer.personalKills...100).contains(answer.teamKills) else {throw RPGError.message("Modelin sayı önerileri geçersiz. Kayıt ilerletilmedi.")}
                 next.minute += pending.minutes
+                var phys=next.physiology ?? RPGPhysiology()
+                phys.advance(pending.minutes,combat:s.combat,damage:answer.hpDelta)
+                next.physiology=phys
                 next.xp += answer.xpGain
                 next.hp=min(next.maxHP,max(0,next.hp+answer.hpDelta))
                 next.credits += answer.creditsDelta
