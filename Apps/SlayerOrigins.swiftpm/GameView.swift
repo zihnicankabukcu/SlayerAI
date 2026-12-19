@@ -180,7 +180,7 @@ struct GameView: View {
         VStack(alignment: .leading, spacing: 12) {
             campaignHeader(s)
             meters(s)
-            tabs(["SAHNE", "KARAKTER", "DÜNYA", "ARŞİV"], selection: $section)
+            tabs(["SAHNE", "KARAKTER", "EKONOMİ", "DÜNYA", "ARŞİV"], selection: $section)
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -196,6 +196,8 @@ struct GameView: View {
                                 Text(s.knownNPCs.isEmpty ? "Henüz kayıt yok" : s.knownNPCs.joined(separator: " · ")).font(.callout)
                                 notes(s, ["RELATION", "VOICE", "NPC KNOWLEDGE", "SOCIAL"])
                             }
+                        case "EKONOMİ":
+                            economyPane(s)
                         case "DÜNYA":
                             registries(s)
                         default:
@@ -222,6 +224,134 @@ struct GameView: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: Ekonomi
+    @ViewBuilder private func economyPane(_ s: RPGState) -> some View {
+        let contracts = s.contracts ?? []
+        let open = RPGEconomy.marketOpen(s)
+        panel("Cüzdan", OriginsTheme.gold) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(s.credits)").font(.system(size: 34, weight: .heavy)).foregroundStyle(OriginsTheme.gold)
+                Text("CR").font(.headline).foregroundStyle(OriginsTheme.dim)
+                Spacer()
+                chip(open ? "PAZAR AÇIK" : "PAZAR YOK", open ? OriginsTheme.phosphor : OriginsTheme.dim)
+            }
+            Text("Temel yiyecek, konut, standart medkit, ikmal ve onarım ücretsiz destektir. CR; lüks, hediye ve ileri ekipman içindir.")
+                .font(.caption).foregroundStyle(OriginsTheme.dim)
+        }
+        .onAppear { rpg.ensureBoard() }
+
+        let active = contracts.filter { $0.status == "ACCEPTED" }
+        panel("Aktif sözleşmeler", theme.accent) {
+            if active.isEmpty { Text("Aktif sözleşme yok.").font(.callout).foregroundStyle(OriginsTheme.dim) }
+            ForEach(active) { c in
+                contractRow(c) {
+                    HStack {
+                        Button { Task { await rpg.runContract(c.id) } } label: { Label("Yürüt", systemImage: "play.fill") }
+                            .buttonStyle(TerminalButtonStyle(accent: theme.accent))
+                        Button(role: .destructive) { rpg.economy { try RPGEconomy.reject(c.id, &$0) } } label: { Text("Çekil") }
+                            .buttonStyle(TerminalButtonStyle(accent: OriginsTheme.blood))
+                    }
+                    .disabled(rpg.busy || s.combat)
+                }
+            }
+        }
+
+        let offers = contracts.filter { $0.status == "OFFERED" }
+        panel("Teklifler ve görev panosu", theme.accent2) {
+            if offers.isEmpty { Text("Şu an teklif yok. Pano her gün yenilenir.").font(.callout).foregroundStyle(OriginsTheme.dim) }
+            ForEach(offers) { c in
+                contractRow(c) {
+                    HStack {
+                        Button { rpg.economy { try RPGEconomy.accept(c.id, &$0) } } label: { Text("Kabul") }
+                            .buttonStyle(TerminalButtonStyle(accent: OriginsTheme.phosphor))
+                        Button { rpg.economy { try RPGEconomy.negotiate(c.id, &$0) } } label: { Text(c.negotiated ? "Pazarlık yapıldı" : "Pazarlık") }
+                            .buttonStyle(TerminalButtonStyle(accent: OriginsTheme.gold)).disabled(c.negotiated)
+                        Button { rpg.economy { try RPGEconomy.reject(c.id, &$0) } } label: { Text("Reddet") }
+                            .buttonStyle(TerminalButtonStyle(accent: OriginsTheme.dim))
+                    }
+                    .disabled(rpg.busy)
+                }
+            }
+        }
+
+        panel(open ? "Pazar" : "Pazar · bu konumda kapalı (fiyatlar bilgi amaçlı)", OriginsTheme.phosphor) {
+            ForEach(RPGEconomy.categoryOrder, id: \.self) { cat in
+                let items = RPGEconomy.catalog.filter { $0.category == cat }
+                DisclosureGroup {
+                    VStack(spacing: 8) {
+                        ForEach(items) { item in marketRow(item, s, open: open) }
+                    }.padding(.top, 6)
+                } label: {
+                    Text(cat).font(.system(size: 16, weight: .semibold)).foregroundStyle(OriginsTheme.text)
+                }
+                .tint(OriginsTheme.phosphor)
+            }
+        }
+
+        let past = contracts.filter { ["COMPLETED", "FAILED", "REJECTED", "EXPIRED"].contains($0.status) }.suffix(8)
+        if !past.isEmpty {
+            panel("Geçmiş sözleşmeler", OriginsTheme.dim) {
+                ForEach(Array(past.reversed())) { c in
+                    HStack {
+                        Text(c.title).font(.callout).lineLimit(1)
+                        Spacer()
+                        Text(["COMPLETED": "✓ +\(c.reward)", "FAILED": "BAŞARISIZ", "REJECTED": "REDDEDİLDİ", "EXPIRED": "SÜRESİ DOLDU"][c.status] ?? c.status)
+                            .font(.caption.monospaced()).foregroundStyle(c.status == "COMPLETED" ? OriginsTheme.phosphor : OriginsTheme.dim)
+                    }
+                }
+            }
+        }
+    }
+
+    private func contractRow<T: View>(_ c: RPGContract, @ViewBuilder actions: () -> T) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(c.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(OriginsTheme.text)
+                    Text(c.employer + (c.source == "STORY" ? " · sahneden" : " · pano")).font(.caption).foregroundStyle(OriginsTheme.dim)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text("\(c.reward) CR").font(.system(size: 18, weight: .heavy)).foregroundStyle(OriginsTheme.gold)
+                    Text("\(c.code) · \(RPGEconomy.tierNames[min(5, c.tier)])").font(.caption.monospaced()).foregroundStyle(OriginsTheme.riskColor(c.risk))
+                }
+            }
+            HStack(spacing: 6) {
+                chip("~\(c.minutes) dk", OriginsTheme.dim)
+                if c.scope > 1 { chip("GENİŞ ×\(String(format: "%.2f", c.scope))", theme.accent2) }
+                if c.urgency > 1 { chip("ACİL ×\(String(format: "%.2f", c.urgency))", OriginsTheme.ember) }
+                if c.status == "OFFERED" { chip("SON GÜN \(c.expiresDay)", OriginsTheme.dim) }
+            }
+            actions()
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func marketRow(_ item: MarketItem, _ s: RPGState, open: Bool) -> some View {
+        let price = RPGEconomy.price(item, s)
+        let left = RPGEconomy.remaining(item, s)
+        let owned = s.inventory[item.name] ?? 0
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).font(.system(size: 15, weight: .semibold))
+                Text("\(item.id) · \(item.pack) · stok \(left)\(owned > 0 ? " · sende \(owned)" : "")").font(.caption2.monospaced()).foregroundStyle(OriginsTheme.dim)
+            }
+            Spacer()
+            Text(price == 0 ? "DESTEK" : "\(price) CR").font(.system(size: 14, weight: .bold)).foregroundStyle(price == 0 ? OriginsTheme.phosphor : OriginsTheme.gold)
+            if open {
+                Button(price == 0 ? "Al" : "Satın al") { rpg.economy { try RPGEconomy.buy(item, qty: 1, &$0) } }
+                    .buttonStyle(TerminalButtonStyle(accent: OriginsTheme.phosphor))
+                    .disabled(left == 0 || price > s.credits || rpg.busy)
+                if owned > 0 && item.base > 0 {
+                    Button("Sat \(RPGEconomy.sellPrice(item, s))") { rpg.economy { try RPGEconomy.sell(item, &$0) } }
+                        .buttonStyle(TerminalButtonStyle(accent: OriginsTheme.gold)).disabled(rpg.busy)
+                }
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     private func campaignHeader(_ s: RPGState) -> some View {
