@@ -57,6 +57,7 @@ struct RPGDraft: Codable, Equatable {
     var equipment = ""
     var intensity = "AUTO"
     var auxiliary: [String] = []
+    var attackCount: Int? = nil
     var flowAction: String? = nil // optional for V1.0 save compatibility
     var contract: UUID? = nil     // yürütülecek sözleşme
     var counterContract: UUID? = nil
@@ -79,6 +80,8 @@ struct RPGPending: Codable {
     var counterPercent: Int? = nil
     var dueRequests: [UUID]? = nil
     var attack: RPGAttackPlan? = nil
+    var resources: RPGResources? = nil
+    var jobs: [RPGIndependentJob]? = nil
 }
 struct RPGReceipt: Codable {
     var id = UUID()
@@ -134,6 +137,13 @@ struct RPGState: Codable {
     var checkpoint = ""
     // Optional fields preserve existing V1 saves.
     var enemyHealth: [String:Int]? = nil
+    var statBank: RPGStatBank? = nil
+    var criticalHealth: String? = nil
+    var jobs: [RPGIndependentJob]? = nil
+    var worldEvents: [RPGWorldEvent]? = nil
+    var witnessMemory: [RPGWitnessMemory]? = nil
+    var protections: [String:RPGProtection]? = nil
+    var loadout: RPGLoadout? = nil
     var energy: Int? = nil
     var halfRound: Bool? = nil
     var updated = Date()
@@ -313,7 +323,8 @@ struct RPGEngine {
         guard let bytes=try optionalRead(saveURL) else { expected=nil; return nil }
         var prefix=data; prefix.append(Self.marker)
         guard bytes.starts(with:prefix) else { throw SaveMismatch() }
-        let s=try JSONDecoder().decode(RPGState.self,from:Data(bytes.dropFirst(prefix.count)))
+        var s=try JSONDecoder().decode(RPGState.self,from:Data(bytes.dropFirst(prefix.count)))
+        s.statBank=RPGStatBank.parse(text)
         guard s.masterHash == Self.hash(data) else { throw SaveMismatch() }
         try s.validate()
         expected=bytes
@@ -339,6 +350,35 @@ struct RPGEngine {
         try result?.get()
         expected=nil
         return name
+    }
+    func chainCheckpoint(_ s:RPGState) throws -> String {
+        guard let folder, let saveURL else {throw RPGError.message("Klasör bağlı değil.")}
+        guard s.pending==nil else {throw RPGError.message("Önce bekleyen kararı tamamla.")}
+        let source=folder.appendingPathComponent("SAVE1.txt")
+        guard try read(source)==master, try read(saveURL)==expected else {throw RPGError.message("Kayıt değişti; checkpoint oluşturulmadı.")}
+        var previous=master
+        var index=2
+        let marker=Data("\n\n--- ORIGINS CHECKPOINT V1 ---\n".utf8)
+        while let bytes=try optionalRead(folder.appendingPathComponent("SAVE\(index).txt")) {
+            guard let end=bytes.range(of:marker), let line=String(data:bytes[end.upperBound...],encoding:.utf8)?.components(separatedBy:"\n").first,
+                  line.contains("campaign=\(s.campaignID)"), bytes.suffix(previous.count)==previous,
+                  line.contains("previousSHA=\(Self.hash(previous))") else {
+                throw RPGError.message("SAVE\(index) başka kampanya veya zincir biçimine ait. Üzerine yazılmadı.")
+            }
+            previous=bytes;index+=1
+            guard index<10000 else {throw RPGError.message("Checkpoint sınırı.")}
+        }
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        let payload=try encoder.encode(s)
+        var bytes=marker
+        bytes.append(Data("campaign=\(s.campaignID) turn=\(s.completed) previousSHA=\(Self.hash(previous)) previousLength=\(previous.count) stateSHA=\(Self.hash(payload)) stateLength=\(payload.count)\n".utf8))
+        bytes.append(payload)
+        bytes.append(Data("\n--- PREVIOUS EXACT BYTES ---\n".utf8))
+        bytes.append(previous)
+        let url=folder.appendingPathComponent("SAVE\(index).txt")
+        try bytes.write(to:url,options:.withoutOverwriting)
+        guard try read(url)==bytes else {throw RPGError.message("Checkpoint doğrulaması başarısız.")}
+        return "SAVE\(index).txt"
     }
     func write(_ s:RPGState) throws {
         guard let folder, let saveURL else { throw RPGError.message("Klasör bağlı değil.") }
@@ -513,6 +553,7 @@ struct ModelScene: Decodable {
         do {
             guard try disk.load() == nil else { reload();return }
             var s=RPGState(masterHash:RPGDisk.hash(disk.master)); s.skillXP=Dictionary(uniqueKeysWithValues:s.skills.keys.map{($0,0)})
+            s.statBank=RPGStatBank.parse(disk.masterText)
             s.note("WORLD","CLEAN START; R-000 geri dönüş yasak. DIVINITAS kilitli; ekipman henüz bulunmadı.")
             try commit(s)
             await execute(RPGDraft(),opening:true)
@@ -522,6 +563,24 @@ struct ModelScene: Decodable {
         guard !busy, saveMismatch || state != nil else{return}
         do { let name=try disk.archiveSave(); reload(); if canStart {status="Eski kayıt \(name) olarak yedeklendi. SAVE1 \(version) ile yeni kampanya başlatılabilir."} }
         catch { status="Yedekleme başarısız; hiçbir dosya değişmedi. \(error.localizedDescription)" }
+    }
+    func criticalWait() {
+        guard !busy else {return}
+        do {
+            guard var s=try disk.load(),s.hp==0,s.criticalHealth=="DOWN",s.pending==nil,s.revision==state?.revision else {return}
+            let roll=Int.random(in:1...100)
+            s.minute += s.combat ? (s.halfRound==true ? 1:0):30
+            if s.combat {s.halfRound = !(s.halfRound ?? false);s.round+=1}
+            s.dice.append(RPGDie(id:s.dice.count+1,subject:"BLEED untreated distribution (1...35 death)",threshold:nil,value:roll,minute:s.minute))
+            if roll<=35 {s.criticalHealth="DEAD";s.combat=false;s.round=0;s.note("WORLD","PERMANENT DEATH · BLEED CHECK \(s.dice.count)");s.scene+="\n\nKan kaybı ölümcül oldu."}
+            else {s.note("WORLD","BLEED CHECK \(s.dice.count) · hayatta");s.scene+="\n\nKan kaybı sürüyor. Henüz hayattasın."}
+            try commit(s)
+        } catch {status=error.localizedDescription}
+    }
+    func manualCheckpoint() {
+        guard !busy, let s=state else {return}
+        do {let name=try disk.chainCheckpoint(s);status="\(name) yazıldı ve doğrulandı."}
+        catch {status="Checkpoint oluşturulamadı: "+error.localizedDescription}
     }
     func saveDraft(_ draft:RPGDraft) {
         guard !busy else{return}
@@ -548,7 +607,7 @@ struct ModelScene: Decodable {
             guard var s=try disk.load() else {throw RPGError.message("Önce kampanya başlat.")}
             guard s.campaignID == state?.campaignID, s.revision == state?.revision else {state=s;status="Diskte değişen kayıt yeniden okundu. Eski karar uygulanmadı.";return}
             if s.pending != nil { await resolve(s);return }
-            guard s.hp>0 else {throw RPGError.message("PERMANENT DEATH — kampanya kapalı.")}
+            guard s.hp>0 else {throw RPGError.message(s.criticalHealth=="DOWN" ? "YERDE: kritik bekleme düğmesini kullan." : "PERMANENT DEATH — kampanya kapalı.")}
             guard ai.isReady else {throw RPGError.message(ai.readinessHint)}
             let startScene=opening || !s.opened
             let flow=draft.flowAction ?? ""
@@ -561,7 +620,8 @@ struct ModelScene: Decodable {
                 var clean=draft;clean.gm="";setFlow(true,draft:clean);return
             }
             let p=s.choices.filter{draft.personal.contains($0.id)}
-            let ordered=draft.personal.compactMap { id in p.first{$0.id==id} }
+            let queued=draft.personal.compactMap { id in p.first{$0.id==id} }
+            let ordered=Array(queued.prefix(1))
             let parallel=draft.parallel.compactMap{ id in s.parallelChoices.first{$0.id==id} }
             let gmOnly = !startScene && !draft.gm.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && ordered.isEmpty && parallel.isEmpty && draft.free.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty && draft.customOperation.isEmpty && flow.isEmpty && !s.combat && draft.contract == nil && draft.counterContract == nil
             if s.combat && !startScene && !gmOnly && draft.primary == "ATTACK" && !RPGEngine.visibleHostiles(s).contains(draft.target) {throw RPGError.message("ATTACK için geçerli hedef seç.")}
@@ -570,9 +630,17 @@ struct ModelScene: Decodable {
             var command=startScene ? "START GAME — R-000 laboratuvarından açılışı başlat." : ""
             var duration=0
             for c in ordered { command += "\nPERSONAL: \(c.title) [\(c.minutes) dk] \(draft.dialogues[c.id.uuidString] ?? "")"; duration += c.minutes }
+            var proposedJobs:[RPGIndependentJob]=[]
+            for c in parallel {
+                guard !c.person.isEmpty,RPGLiving.reachable(c.person,s) else {throw RPGError.message("Paralel iş için ulaşılabilir aktör gerekli.")}
+                guard !(s.jobs ?? []).contains(where:{$0.actor==c.person && $0.status=="ACTIVE"}),!proposedJobs.contains(where:{$0.actor==c.person}) else {throw RPGError.message("Aktörün çakışan görevi var: "+c.person)}
+                let disposition=Int.random(in:1...100)
+                let result=Int.random(in:1...100)
+                proposedJobs.append(RPGIndependentJob(actor:c.person,title:c.title,start:s.minute,due:s.minute+max(1,c.minutes),consent:disposition,result:result,status:disposition>=35 ? "ACTIVE":"DECLINED"))
+            }
             for c in parallel { command += "\nPARALLEL REQUEST: \(c.title) / \(c.person) / \(c.minutes) dk / \(draft.dialogues[c.id.uuidString] ?? "")" }
             if !draft.customOperation.isEmpty {command += "\nCUSTOM PARALLEL: \(draft.customOperation)"}
-            if !draft.free.isEmpty {command += "\nFREE ACTION: \(draft.free)";duration += draft.freeMinutes}
+            if !draft.free.isEmpty && ordered.isEmpty {command += "\nFREE ACTION: \(draft.free)";duration += draft.freeMinutes}
             let contract=draft.contract.flatMap{id in s.contracts?.first{$0.id==id && $0.status=="ACCEPTED"}}
             if draft.contract != nil && contract == nil {throw RPGError.message("Sözleşme artık aktif değil.")}
             if let c=contract {command += "\nCONTRACT: \(c.employer) için \"\(c.title)\" görevini yürüt [\(c.code)]";duration += c.minutes}
@@ -594,7 +662,7 @@ struct ModelScene: Decodable {
                 command += "\nGM FLOW: \(flow). Oyuncu adına söz yazma. END ise önce varsa yazılı son sözü eksiksiz işleyip NPC tepkisini anlat, sonra diyaloğu kapat; yeni soru döngüsü açma. CONTINUE ise oyuncu adına konuşmadan sahneyi sürdür."
                 duration = flow == "CONTINUE" ? 1 : 0
             }
-            if draft.finishBlock && !s.combat && !gmOnly {command += "\nBLOCK END: close the completed decision block, without inventing player actions."}
+            if draft.finishBlock && queued.count<=1 && (draft.free.isEmpty || ordered.isEmpty) && !s.combat && !gmOnly {command += "\nBLOCK END: close the completed decision block, without inventing player actions."}
             if !draft.gm.isEmpty {command += "\nGM ONLY: \(draft.gm)"}
             if s.combat {command += "\nABSTRACT COMBAT: \(draft.primary) | \(draft.target) | \(draft.equipment) | \(draft.intensity) | \(draft.auxiliary.joined(separator:", "))"; duration=s.halfRound == true ? 1 : 0}
             if duration==0 && !s.combat && !startScene && !gmOnly && flow.isEmpty && ordered.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty {duration=5}
@@ -615,23 +683,43 @@ struct ModelScene: Decodable {
             let needCheck=combatTurn || RPGRules.rank(finalRisk) >= 2 || contractTitle != nil || counterPct != nil
             var threshold=RPGRules.threshold(risk:finalRisk,skill:finalSkill,state:s)
             var attack: RPGAttackPlan? = nil
+            var resources=RPGResources(loadout:s.loadout ?? RPGLoadout(),inventory:s.inventory)
+            var strikes=1
             if combatTurn {
+                if draft.auxiliary.contains(where:{RPGCodex.norm($0).contains("zirh")}) { RPGArmory.equipProtection(inventory:s.inventory,loadout:&resources.loadout) }
+                if draft.primary=="DEFEND",let weapon=s.statBank?.weapon(draft.equipment),draft.auxiliary.contains("RELOAD") { _=RPGArmory.reload(weapon,resources:&resources) }
                 if ["ATTACK","FIRING RETREAT"].contains(draft.primary) {
                     guard draft.equipment.isEmpty || (s.inventory[draft.equipment] ?? 0) > 0 else { throw RPGError.message("Ekipman envanterde yok.") }
                     guard RPGEngine.visibleHostiles(s).contains(draft.target) else { throw RPGError.message("Geçerli hedef seç.") }
+                    if let bank=s.statBank, !bank.weapons.isEmpty {
+                        guard let weapon=bank.weapon(draft.equipment) else {throw RPGError.message("Bu ekipman saldırı bankasında yok.")}
+                        if draft.auxiliary.contains(where:{RPGCodex.norm($0).contains("reload") || RPGCodex.norm($0).contains("sarjor")}) {
+                            _=RPGArmory.reload(weapon,resources:&resources)
+                        }
+                    }
                     attack = RPGCombatBalance.plan(draft.equipment, mode:draft.intensity, state:s)
                     if draft.intensity == "AUTO" {
-                        let hp = s.enemyHealth?[draft.target] ?? RPGCombatBalance.health(draft.target)
-                        let plans = ["NORMAL","INTENSIVE","ULTRA"].map { RPGCombatBalance.plan(draft.equipment, mode:$0, state:s) }.filter { $0.energy <= (s.energy ?? 100) }
+                        let protection=RPGCombatBalance.protection(draft.target,state:s)
+                        let hp=protection.hp+protection.sp+protection.ap
+                        let plans = ["NORMAL","INTENSIVE","ULTRA"].map { RPGCombatBalance.plan(draft.equipment, mode:$0, state:s) }.filter { plan in
+                            let loaded=resources.loadout.magazines[plan.weaponID ?? "",default:0]
+                            return plan.energy <= (s.energy ?? 100) && (plan.cost ?? 0)<=loaded
+                        }
                         attack = plans.first(where: { $0.damage >= hp }) ?? plans.last
                     }
                     guard let selected = attack, selected.energy <= (s.energy ?? 100) else { throw RPGError.message("Bu saldırı için EN yetersiz.") }
+                    let maxStrikes=RPGCombatBalance.capacity(s,skill:selected.skillName ?? "Ateşli Silahlar")
+                    strikes=max(1,draft.attackCount ?? 1)
+                    guard strikes<=maxStrikes, selected.energy*strikes <= (s.energy ?? 100) else {throw RPGError.message("MULTI kapasite/EN yetersiz. Azami: \(maxStrikes).")}
+                    guard (selected.cost ?? 0)*strikes <= resources.loadout.magazines[selected.weaponID ?? "",default:0] else {throw RPGError.message("Kaynak yetersiz. RELOAD seç veya daha düşük yoğunluk kullan.")}
                     threshold = selected.threshold
                 } else if draft.primary == "DEFEND" { threshold = 35 }
                 else if draft.primary == "RETREAT" { threshold = 45; guard (s.energy ?? 100) >= 3 else { throw RPGError.message("Geri çekilmek için EN yetersiz.") } }
             }
-            s.pending=RPGEngine.prepare(state:s,command:command,minutes:duration,finish:draft.finishBlock,opening:startScene,gmOnly:gmOnly,check:needCheck,threshold:threshold)
+            s.pending=RPGEngine.prepare(state:s,command:command,minutes:duration,finish:draft.finishBlock && queued.count<=1 && (draft.free.isEmpty || ordered.isEmpty),opening:startScene,gmOnly:gmOnly,check:needCheck,threshold:threshold)
             s.pending?.attack=attack
+            s.pending?.jobs=proposedJobs
+            if combatTurn {s.pending?.resources=resources}
             if combatTurn {
                 var rng = SystemRandomNumberGenerator()
                 var dice = s.pending?.dice ?? []
@@ -639,8 +727,14 @@ struct ModelScene: Decodable {
                 // Roll each hostile independently, before narrative. Insert before world ticks, then renumber.
                 let world = dice.filter { $0.threshold == nil }
                 dice.removeAll { $0.threshold == nil }
+                if attack != nil && strikes>1 {
+                    for _ in 1..<strikes {dice.append(RPGDie(id:0,subject:"MULTI",threshold:threshold,value:Int.random(in:1...100,using:&rng),minute:s.minute))}
+                }
                 for name in RPGEngine.visibleHostiles(s) {
-                    dice.append(RPGDie(id:0,subject:"ENEMY: "+name,threshold:defence ? 85 : 65,value:Int.random(in:1...100,using:&rng),minute:s.minute))
+                    let enemy=s.statBank?.enemy(name)
+                    for _ in 0..<(enemy?.capacity ?? 1) {
+                        dice.append(RPGDie(id:0,subject:"ENEMY: "+name,threshold:min(95,(enemy?.threshold ?? 65)+(defence ? 20:0)),value:Int.random(in:1...100,using:&rng),minute:s.minute))
+                    }
                 }
                 dice += world
                 for i in dice.indices { dice[i].id = s.dice.count+i+1 }
@@ -676,7 +770,7 @@ struct ModelScene: Decodable {
                 next.scene=answer.narrative
             } else {
                 guard (!pending.opening || (answer.xpGain == 0 && answer.hpDelta == 0 && answer.creditsDelta == 0 && answer.personalKills == 0 && answer.teamKills == 0 && answer.items.allSatisfy{$0.delta == 0})),
-                      (0...500).contains(answer.xpGain), (-next.hp...0).contains(min(0,answer.hpDelta)), absBound(answer.hpDelta,100), absBound(answer.creditsDelta,100000), answer.creditsDelta >= -next.credits,
+                      (0...100000).contains(answer.xpGain), (-next.hp...0).contains(min(0,answer.hpDelta)), absBound(answer.hpDelta,max(100,next.maxHP)), absBound(answer.creditsDelta,100000), answer.creditsDelta >= -next.credits,
                       (0...100).contains(answer.personalKills), (answer.personalKills...100).contains(answer.teamKills) else {throw RPGError.message("Modelin sayı önerileri geçersiz. Kayıt ilerletilmedi.")}
                 next.minute += pending.minutes
                 next.xp += answer.xpGain
@@ -687,6 +781,8 @@ struct ModelScene: Decodable {
                 if let sk=pending.skill, pending.dice.contains(where:{$0.threshold != nil}) {RPGRules.gainSkill(sk,amount:answer.personalKills > 0 ? 2 : 1,state:&next)}
                 if pending.combatAction != nil {
                     let outcome=RPGRules.outcome(state:s,pending:pending)
+                    if let res=outcome.resources {next.loadout=res.loadout;next.inventory=res.inventory}
+                    if let prot=outcome.targetProtection,let target=pending.combatAction?.components(separatedBy:"|").dropFirst().first {next.protections=(next.protections ?? [:]);next.protections?[target]=prot}
                     next.energy=min(100,max(0,(s.energy ?? 100)-outcome.energyCost))
                     next.halfRound = !(s.halfRound ?? false)
                     if let hp=outcome.targetHP, let target=pending.combatAction?.components(separatedBy:"|").dropFirst().first {
@@ -695,6 +791,7 @@ struct ModelScene: Decodable {
                         next.enemyHealth=health
                     }
                 }
+                RPGWorldLedger.advance(&next,pending:pending)
                 for die in pending.dice where die.threshold==nil {next.note("WORLD","CHECK \(die.id): \(die.subject) / \(die.value) / \(RPGEngine.category(die.value))")}
                 for item in answer.items.prefix(20) {
                     let name=item.name.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -713,7 +810,7 @@ struct ModelScene: Decodable {
                 next.hostiles=answer.hostiles.map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{validName($0) && !RPGEngine.isOpeningSlayer($0,state:s) && seenHostiles.insert($0).inserted}.prefix(20).map{$0}
                 if pending.combatAction == nil {
                     var health=next.enemyHealth ?? [:]
-                    for name in next.hostiles { health[name]=RPGCombatBalance.health(name) }
+                    for name in next.hostiles where health[name] == nil || health[name] == 0 { health[name]=next.statBank?.enemy(name)?.hp ?? RPGCombatBalance.health(name);next.protections?.removeValue(forKey:name) }
                     next.enemyHealth=health
                 }
                 if pending.opening {
@@ -753,7 +850,11 @@ struct ModelScene: Decodable {
                     next.completed+=1;next.turn=next.completed+1
                     if next.completed.isMultiple(of:10) {next.checkpoint="TURN \(next.completed) · DAY \(next.day) \(RPGState.time(next.minute))";next.note("CHECKPOINT",next.checkpoint)}
                 }
-                if next.hp==0 {next.note("WORLD","PERMANENT DEATH");next.combat=false;next.round=0;next.choices=[];next.parallelChoices=[]}
+                if next.hp==0 {next.criticalHealth="DOWN";next.note("WORLD","YERDE · kan kaybı riski. Kalıcı ölüm henüz gerçekleşmedi.");next.choices=[];next.parallelChoices=[]}
+            }
+            if !pending.opening && !pending.gmOnly && !answer.memory.isEmpty {
+                let witnesses=(s.present ?? []).filter{(next.present ?? []).contains($0)}
+                next.witnessMemory=(next.witnessMemory ?? [])+witnesses.map{RPGWitnessMemory(actor:$0,minute:next.minute,text:answer.memory)}
             }
             next.lastReceipt=RPGReceipt(command:pending.command,beforeMinute:s.minute,afterMinute:next.minute,beforeTurn:s.turn,afterTurn:next.turn,xpDelta:next.xp-s.xp,hpDelta:next.hp-s.hp,creditsDelta:next.credits-s.credits,locationChanged:next.location != s.location,newNotes:next.notes.count-s.notes.count)
             if !pending.opening && !pending.gmOnly {
@@ -797,14 +898,27 @@ struct ModelScene: Decodable {
             }
             RPGEconomy.refreshBoard(&next)
             next.pending=nil;next.draft=RPGDraft()
+            if !pending.opening && !pending.gmOnly && pending.combatAction==nil && !s.draft.personal.isEmpty {
+                let remaining=Array(s.draft.personal.dropFirst())
+                let retained=s.choices.filter{remaining.contains($0.id)}
+                next.choices=retained+next.choices
+                next.draft.personal=remaining
+                next.draft.free=s.draft.free;next.draft.freeMinutes=s.draft.freeMinutes
+                for id in remaining {next.draft.dialogues[id.uuidString]=s.draft.dialogues[id.uuidString]}
+                if !remaining.isEmpty || !next.draft.free.isEmpty {next.note("OPERATION","Kuyruk duraklatıldı; kalan eylemler yeniden onay bekliyor.")}
+            }
             if s.draft.flowAction == "SPEAK" && next.autonomousFlow == true {next.draft.extraPerson=s.draft.extraPerson;next.draft.extraChannel=s.draft.extraChannel}
             try commit(next)
+            var checkpointResult=""
+            if next.completed>s.completed && next.completed.isMultiple(of:10),next.hp>0 {
+                do {checkpointResult=" · "+(try disk.chainCheckpoint(next))+" doğrulandı"} catch {checkpointResult=" · CHECKPOINT HATASI: "+error.localizedDescription}
+            }
             if !pending.opening && !pending.gmOnly && !answer.memory.isEmpty {
                 let witnesses=(s.present ?? []).filter { (next.present ?? []).contains($0) }
                 codex?.remember(witnesses,"TURN \(s.turn) · DAY \(s.day) \(RPGState.time(s.minute)) · "+answer.memory,campaign:next.campaignID)
             }
             liveScene=""
-            status="İşlem tamamlandı · kayıt \(next.revision) · TURN \(next.turn) · \(RPGState.time(next.minute))"
+            status="İşlem tamamlandı · kayıt \(next.revision) · TURN \(next.turn) · \(RPGState.time(next.minute))"+checkpointResult
         } catch {liveScene="";status="İşlem tamamlanmadı; bekleyen karar korunuyor. \(error.localizedDescription)"}
     }
     private func absBound(_ x:Int,_ limit:Int)->Bool {x >= -limit && x <= limit}
@@ -860,7 +974,11 @@ struct ModelScene: Decodable {
             return ([c.name]+c.aliases).contains{a in let k=RPGCodex.norm(a);return k.count>=3 && t.contains(" "+k+" ")}
         }.map(\.name)
         let cast=codex.canonical((s.present ?? Self.openingCast)+mentioned)
+        let terms=Set(RPGCodex.norm(p.command).split(whereSeparator:{!$0.isLetter}).filter{$0.count>3}.map(String.init))
+        let related=(s.witnessMemory ?? []).filter{w in cast.contains(w.actor) && terms.contains(where:{RPGCodex.norm(w.text).contains($0)})}.suffix(8)
         let summaries=s.notes.filter{$0.category=="SUMMARY"}.suffix(4).map{"- "+$0.text}.joined(separator:"\n")
+        let witnessContext=related.map{"\($0.actor) yalnız kendi tanıklığı: \($0.text)"}.joined(separator:"\n")
+        let jobContext=((s.jobs ?? [])+(p.jobs ?? [])).map{"\($0.actor): \($0.title) / \($0.status) / hedef zaman \($0.due)"}.suffix(12).joined(separator:"\n")
         let inventory=s.inventory.isEmpty ? "yok" : s.inventory.sorted{$0.key<$1.key}.map{"\($0.key) ×\($0.value)"}.joined(separator:", ")
         let chronology=s.day<=3 ? codex.text("Acilis.txt",limit:1400).components(separatedBy:"## AÇILIŞ SAHNESİ").first ?? "" : ""
         let dice=p.dice.filter{$0.threshold == nil}.map(Self.diceText).joined(separator:"\n")
@@ -916,7 +1034,7 @@ struct ModelScene: Decodable {
 
         BİLGİ SINIRI: NPC'ler oyuncu hakkında YALNIZCA yukarıdaki listede oyuncunun kendi ağzıyla söylediklerini ve kendi gözleriyle gördüklerini bilir. Adını, mesleğini, yaşını, nereden geldiğini oyuncu söylemediyse BİLMEZLER; tahmin etseler bile "sanırım", "galiba" diye konuşur, ona "sen" ya da "yabancı" derler. \(introduced ? "" : "Oyuncu adını henüz kimseye SÖYLEMEDİ; hiçbir NPC onun adını kullanamaz.")
 
-        OYUNCUNUN EYLEMİ (\(p.minutes) dk):
+        TANIK HAFIZASI (yalnız adı belirtilen aktör bilir): \(witnessContext)\n        BAĞIMSIZ GÖREVLER (kayıtlı durum; rıza/sonuç uydurma): \(jobContext)\n\n        OYUNCUNUN EYLEMİ (\(p.minutes) dk):
         \(p.command)
 
         GÖREV: Bu eylemin sonucunu anlatan YENİ sahneyi yaz: normalde 2–5 paragraf; kısa rutinler bir paragraf. Korku ve gerilim güçlü, sonuçları somut tut; tekrarlanan kapı, terminal, tarama, izin ve boş diyalog döngüsü YASAK. Oyuncu laboratuvardan çıkmayı seçtiyse ve motor başarısızlık veya mevcut çatışma belirtmediyse koridora gerçekten geç, YER alanını güncelle; yeni keyfi engel yaratma. Güvenli rutinleri tek sahnede tamamla. Önemli korku, savaş ve duygusal sahneye yeterli alan ver. Her zaman ilerlemeye yarayan net, somut seçenek sun.
@@ -973,7 +1091,7 @@ struct ModelScene: Decodable {
         }
         scene.hostiles=hostiles
         scene.combatActive = !hostiles.isEmpty
-        for raw in (footer["EŞYA"] ?? "").components(separatedBy:",") {
+        for raw in (p.combatAction == nil ? (footer["EŞYA"] ?? "") : "").components(separatedBy:",") {
             let t=raw.trimmingCharacters(in:.whitespaces)
             guard let f=t.first, f=="+" || f=="-" else {continue}
             let name=String(t.dropFirst()).trimmingCharacters(in:.whitespaces)

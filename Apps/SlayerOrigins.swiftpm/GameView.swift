@@ -477,6 +477,7 @@ struct GameView: View {
                 Text("CAMPAIGN \(String(s.campaignID.prefix(8))) · REV \(s.revision)").foregroundStyle(OriginsTheme.dim)
             }
             .font(.system(size: 10, weight: .medium, design: .monospaced)).tracking(1)
+            Button("SAVE · checkpoint") { rpg.manualCheckpoint() }.disabled(rpg.busy || s.pending != nil)
             if !s.checkpoint.isEmpty { Text("CHECKPOINT: \(s.checkpoint)").font(.caption).foregroundStyle(OriginsTheme.gold) }
         }
     }
@@ -668,7 +669,10 @@ struct GameView: View {
                         .buttonStyle(TerminalButtonStyle(accent: theme.accent2)).disabled(rpg.busy)
                 }
             }
-            if s.hp == 0 {
+            if s.hp == 0 && s.criticalHealth == "DOWN" {
+                Text("YERDE · KAN KAYBI").font(.title.bold()).foregroundStyle(OriginsTheme.blood)
+                Button("Kritik bekleme · kan kaybı kontrolü") { rpg.criticalWait() }.disabled(rpg.busy)
+            } else if s.hp == 0 {
                 Text("PERMANENT DEATH").font(.system(size: 34, weight: .black, design: .monospaced)).foregroundStyle(OriginsTheme.blood)
                     .shadow(color: OriginsTheme.blood, radius: 12)
                 Spacer()
@@ -854,16 +858,20 @@ struct GameView: View {
                 Picker("Ekipman", selection: $draft.equipment) { Text("Silahsız").tag(""); ForEach(s.inventory.keys.sorted(), id: \.self) { Text($0).tag($0) } }
                 Picker("Yoğunluk", selection: $draft.intensity) { ForEach(["AUTO", "NORMAL", "INTENSIVE", "ULTRA-INTENSIVE"], id: \.self) { Text($0) } }
                     .disabled(!["ATTACK", "FIRING RETREAT"].contains(draft.primary))
-                ForEach(["Ekipman değiştir", "Oyun içi ikmal", "Yardım / destek"], id: \.self) { a in
+                ForEach(["RELOAD", "Zırh / kalkan kuşan", "Yardım / destek"], id: \.self) { a in
                     Toggle(a, isOn: Binding(get: { draft.auxiliary.contains(a) },
                                             set: { v in if v { draft.auxiliary.append(a) } else { draft.auxiliary.removeAll { $0 == a } } }))
                         .font(.callout)
                 }
+                Stepper("MULTI: \(draft.attackCount ?? 1)", value: Binding(get: { draft.attackCount ?? 1 }, set: { draft.attackCount=$0==1 ? nil:$0 }), in:1...5)
+                let weaponID=s.statBank?.weapon(draft.equipment)?.id ?? ""
+                let magazine=s.loadout?.magazines[weaponID] ?? 0
+                Text("AP \(s.loadout?.ap ?? 0) · SP \(s.loadout?.sp ?? 0) · Şarjör \(magazine)").font(.caption.monospaced())
                 editor("Serbest eylem / savaş narası", $draft.free)
                 if ["ATTACK","FIRING RETREAT"].contains(draft.primary) {
                     ForEach(["NORMAL","INTENSIVE","ULTRA"],id:\.self) { mode in
                         let plan=RPGCombatBalance.plan(draft.equipment,mode:mode,state:s)
-                        Text("\(mode) · D: \(plan.damage) · T: \(plan.threshold) · EN: \(plan.energy) / \(s.energy ?? 100)").font(.caption.monospaced())
+                        Text("\(mode) · D: \(plan.damage) · T: \(plan.threshold) · EN: \(plan.energy) / \(s.energy ?? 100) · Kaynak: \(plan.cost ?? 0)").font(.caption.monospaced())
                     }
                 }
                 Text("ROUND: \(draft.primary)\(draft.target.isEmpty ? "" : " → " + draft.target)").font(.caption.monospaced()).foregroundStyle(OriginsTheme.ember)

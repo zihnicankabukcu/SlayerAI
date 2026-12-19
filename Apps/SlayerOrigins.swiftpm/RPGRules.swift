@@ -72,6 +72,8 @@ enum RPGRules {
         var skill: String? = nil
         var targetHP: Int? = nil
         var energyCost = 0
+        var targetProtection:RPGProtection? = nil
+        var resources:RPGResources? = nil
         var narratorBrief = ""       // anlatıcı için kesin talimat
     }
 
@@ -95,32 +97,40 @@ enum RPGRules {
             let parts = action.components(separatedBy: "|")
             let primary = parts.first ?? "ATTACK"
             let target = parts.count > 1 ? parts[1] : ""
-            switch (primary, o.success) {
-            case ("ATTACK", true), ("FIRING RETREAT", true):
-                if !target.isEmpty, let attack = p.attack {
-                    let previous = s.enemyHealth?[target] ?? RPGCombatBalance.health(target)
-                    let damage = o.critical ? Int((Double(attack.damage) * 1.5).rounded(.toNearestOrAwayFromZero)) : attack.damage
-                    o.targetHP = max(0, previous - damage)
-                    if o.targetHP == 0 { o.killed = target; o.kills = 1; o.xp = RPGCombatBalance.reward(target) }
+            var resources=p.resources ?? RPGResources(loadout:s.loadout ?? RPGLoadout(),inventory:s.inventory)
+            var protection=RPGCombatBalance.protection(target,state:s)
+            if ["ATTACK","FIRING RETREAT"].contains(primary), let attack=p.attack, !target.isEmpty {
+                let attacks=p.dice.filter{$0.threshold != nil && !$0.subject.hasPrefix("ENEMY: ")}
+                for die in attacks where protection.hp>0 {
+                    o.energyCost += attack.energy
+                    if let id=attack.weaponID, let cost=attack.cost, cost>0 {
+                        resources.loadout.magazines[id,default:0]=max(0,resources.loadout.magazines[id,default:0]-cost)
+                    }
+                    if die.result=="SUCCESS" || die.result=="CRITICAL SUCCESS" {
+                        let damage=die.result=="CRITICAL SUCCESS" ? Int((Double(attack.damage)*1.5).rounded(.toNearestOrAwayFromZero)) : attack.damage
+                        protection.hit(damage)
+                    }
                 }
-            case ("ATTACK", false), ("SPECIAL ACTION", false): break
-            case ("DEFEND", _): break
-            case ("RETREAT", _), ("FIRING RETREAT", false): break
-            default: break
+                o.targetHP=protection.hp
+                o.targetProtection=protection
+                if protection.hp==0 {o.killed=target;o.kills=1;o.xp=s.statBank?.enemy(target)?.xp ?? RPGCombatBalance.reward(target)}
             }
-            o.energyCost = p.attack?.energy ?? (primary == "RETREAT" ? 3 : 0)
-            if primary == "DEFEND" { o.energyCost = -(o.success ? (o.critical ? 5 : 3) : 1) }
-            // Each surviving hostile has an independent, pre-recorded roll.
-            if !(["RETREAT", "FIRING RETREAT"].contains(primary) && o.success) {
-                for die in p.dice where die.subject.hasPrefix("ENEMY: ") {
-                    let name = String(die.subject.dropFirst(7))
-                    if name == o.killed { continue }
-                    if die.result == "SUCCESS" || die.result == "CRITICAL SUCCESS" {
-                        let damage = RPGCombatBalance.enemyDamage(name)
-                        o.hp -= die.result == "CRITICAL SUCCESS" ? Int((Double(damage) * 1.5).rounded(.toNearestOrAwayFromZero)) : damage
+            if primary=="RETREAT" {o.energyCost=3}
+            if primary=="DEFEND" {o.energyCost = -(o.success ? (o.critical ? 5:3):1)}
+            var player=RPGProtection(hp:s.hp,ap:resources.loadout.ap,sp:resources.loadout.sp,resistance:0,absorption:resources.loadout.absorption)
+            if !(["RETREAT","FIRING RETREAT"].contains(primary) && o.success) {
+                for die in p.dice where die.subject.hasPrefix("ENEMY: ") && player.hp>0 {
+                    let name=String(die.subject.dropFirst(7))
+                    if name==o.killed {continue}
+                    if die.result=="SUCCESS" || die.result=="CRITICAL SUCCESS" {
+                        let damage=s.statBank?.enemy(name)?.damage ?? RPGCombatBalance.enemyDamage(name)
+                        player.hit(die.result=="CRITICAL SUCCESS" ? Int((Double(damage)*1.5).rounded(.toNearestOrAwayFromZero)):damage)
                     }
                 }
             }
+            resources.loadout.ap=player.ap;resources.loadout.sp=player.sp
+            o.hp=player.hp-s.hp
+            o.resources=resources
         } else if check != nil {
             if o.success {
                 o.xp = [2, 5, 12, 25, 40][rk] + (o.critical ? 10 : 0)
