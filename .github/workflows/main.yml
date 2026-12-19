@@ -31,12 +31,13 @@ jobs:
         run: |
           cd extracted/SlayerAI.swiftpm
 
-          xcodebuild -list -json > schemes.json
+          xcodebuild -list -json -skipPackagePluginValidation -skipMacroValidation > schemes.json
           cat schemes.json
 
           SCHEME=$(python3 -c 'import json; d=json.load(open("schemes.json")); print((d.get("workspace") or d.get("project") or {})["schemes"][0])')
 
           xcodebuild \
+            -skipPackagePluginValidation -skipMacroValidation \
             -scheme "$SCHEME" \
             -destination "generic/platform=iOS" \
             CODE_SIGNING_ALLOWED=NO \
