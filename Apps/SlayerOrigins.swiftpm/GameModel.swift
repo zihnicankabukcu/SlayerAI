@@ -700,8 +700,12 @@ struct ModelScene: Decodable {
         let inventory=s.inventory.isEmpty ? "yok" : s.inventory.sorted{$0.key<$1.key}.map{"\($0.key) ×\($0.value)"}.joined(separator:", ")
         let chronology=s.day<=3 ? codex.text("Acilis.txt",limit:1400).components(separatedBy:"## AÇILIŞ SAHNESİ").first ?? "" : ""
         let dice=p.dice.map(Self.diceText).joined(separator:"\n")
-        let system=SlayerPrompts.fictionCharter+"\n\n"+(codex.text("Anlatici.txt",limit:2500).nilIfEmpty ?? CodexSeeds.narrator)
-        let prompt="""
+        // Oyuncunun kendi ağzından söyledikleri: NPC'lerin onun hakkında bilebileceği tek kaynak.
+        let pastActions=s.notes.filter{$0.category=="CHRONICLE"}.compactMap{$0.text.components(separatedBy:"\n").first}
+        let disclosed=(pastActions.suffix(14)+[p.command]).map{"- "+String($0.prefix(240))}.joined(separator:"\n")
+        let introduced=(pastActions+[p.command]).contains{let t=RPGCodex.norm($0);return t.contains("zihnican") || t.contains("kabukcu") || t.contains("kabukçu")}
+        let system=Self.maskName(SlayerPrompts.fictionCharter+"\n\n"+(codex.text("Anlatici.txt",limit:2500).nilIfEmpty ?? CodexSeeds.narrator),introduced)
+        let prompt=Self.maskName("""
         OYUNCU KARAKTERİ:
         \(codex.text("Oyuncu.txt",limit:1400))
 
@@ -717,19 +721,27 @@ struct ModelScene: Decodable {
         \(String(s.scene.suffix(700)))
         \(dice.isEmpty ? "" : "ZAR SONUÇLARI (anlatıya yansıt, sayı söyleme):\n"+dice)
 
+        OYUNCUNUN ŞİMDİYE KADAR YAPTIKLARI VE SÖYLEDİKLERİ (eskiden yeniye):
+        \(disclosed)
+
+        BİLGİ SINIRI: NPC'ler oyuncu hakkında YALNIZCA yukarıdaki listede oyuncunun kendi ağzıyla söylediklerini ve kendi gözleriyle gördüklerini bilir. Adını, mesleğini, yaşını, nereden geldiğini oyuncu söylemediyse BİLMEZLER; tahmin etseler bile "sanırım", "galiba" diye konuşur, ona "sen" ya da "yabancı" derler. \(introduced ? "" : "Oyuncu adını henüz kimseye SÖYLEMEDİ; hiçbir NPC onun adını kullanamaz.")
+
         OYUNCUNUN EYLEMİ (\(p.minutes) dk):
         \(p.command)
 
-        GÖREV: Bu eylemin sonucunu anlatan YENİ sahneyi yaz: 2–4 kısa paragraf, Türkçe, en fazla ~250 kelime. Oyuncuya \"sen\" diye hitap et (\"Oyuncu\" kelimesini kullanma). Oyuncunun ağzından söz yazma; yalnızca NPC'ler konuşur. Her cümle yeni bir şey anlatsın; hiçbir cümleyi tekrar etme. Önemli bir soru, teklif veya tehlike anında dur.
-        KESİN KURALLAR: Sadece sahnenin kendisini yaz. Oyuncuya oyun dışı soru sorma ("ne yapacaksın?" yok). Markdown kullanma: ** yok, --- yok, başlık yok. Konuşma satırı biçimi tam olarak: ELARA: "söz". Oyuncunun adı Zihnican'dır; NPC'ler bu adı ancak oyuncu kendini tanıttıysa bilir ve doğru yazar. Bilmediğin dünya bilgisini (tarih, yıl, olay) uydurma; belirsiz bırak.
+        GÖREV: Bu eylemin sonucunu anlatan YENİ sahneyi yaz: 3–6 paragraf, yaklaşık 250–450 kelime.
+        ÜSLUP: Akıcı, doğal, edebi bir Türkçe kullan; iyi bir Türk korku romanı gibi oku. Kısa ve uzun cümleleri karıştır; art arda kopuk, kesik kısa cümlelerden ve çeviri kokan kalıplardan kaçın. Duyuları kullan (koku, ses, ışık, sıcaklık, doku) ama abartma. Önce oyuncunun eyleminin doğrudan sonucunu göster, sonra sahneyi ilerlet.
+        KARAKTERLER: Sahnede aynı anda en fazla iki karakter gerçekten konuşsun; diğerleri susar ya da tek kısa tepki verir. Her karakter kendi sesiyle konuşsun, mantıklı ve tutarlı cümleler kursun. Yer adlarını kişi adlarıyla karıştırma (Prometheus Prime bir şehir/kolonidir, kimsenin adı değildir).
+        Oyuncuya "sen" diye hitap et ("oyuncu" kelimesini kullanma). Oyuncunun ağzından söz, düşünce veya duygu yazma; yalnızca NPC'ler konuşur. Aynı bilgiyi tekrar etme. Önemli bir soru, teklif veya tehlike anında dur.
+        KESİN KURALLAR: Sadece sahnenin kendisini yaz. Oyuncuya oyun dışı soru sorma ("ne yapacaksın?" yok). Markdown kullanma: ** yok, --- yok, başlık yok. Konuşma satırı biçimi tam olarak: ELARA: "söz". Bilmediğin dünya bilgisini (tarih, yıl, olay) uydurma; belirsiz bırak.
         SAHNEDEN SONRA, ayrı bir satırda tam olarak "### SEÇENEKLER" yaz ve altına bu ana özel 3–5 somut eylem ekle; her biri tek satır, biçim: - eylem | dakika | risk | kişi
-        Risk şunlardan biri: YOK, DÜŞÜK, ORTA, YÜKSEK, KRİTİK. Kişi yoksa boş bırak. Eylemler sahnede olanlara, karakterlere ve tehlikeye doğrudan bağlı olsun; "çevreyi incele", "bekle" gibi genel kalıplardan kaçın; en az biri cesur/riskli, en az biri bir karakterle konuşmak olsun.
-        """
+        Risk şunlardan biri: YOK, DÜŞÜK, ORTA, YÜKSEK, KRİTİK. Kişi yoksa boş bırak. Eylemler sahnede olanlara, karakterlere ve tehlikeye doğrudan bağlı olsun; "çevreyi incele", "bekle" gibi genel kalıplardan kaçın; en az biri cesur/riskli, en az biri bir karakterle konuşmak olsun. Seçenekler oyuncunun bilmediği bilgiyi varsaymasın.
+        """,introduced)
         liveScene=""
         status="Sahne yazılıyor…"
         let speakerNames=cast+codex.characters().filter{cast.contains($0.name)}.flatMap(\.aliases)
         // Bulut modelleri nadiren döngüye girer; koruma yalnızca gerçek döngüde (4+ tekrar) devreye girer.
-        let raw=try await ai.stream(system:system,messages:[.user(prompt)],maxTokens:1100,
+        let raw=try await ai.stream(system:system,messages:[.user(prompt)],maxTokens:1700,
                                     onText:{[weak self] t in self?.liveScene=NarrativeText.tidy(NarrativeText.dedupe(NarrativeText.split(t).scene),speakerNames:speakerNames)},
                                     stopWhen:{NarrativeText.repeats(NarrativeText.split($0).scene) >= 4})
         let parts=NarrativeText.split(raw)
@@ -771,6 +783,15 @@ struct ModelScene: Decodable {
         fallback.notes=[ModelNote(category:"UNCERTAINTY",text:"Kayıt çıkarımı başarısız (\(String(lastError.prefix(160)))). Sahne korundu.")]
         status="Uyarı: kayıt çıkarımı başarısız — \(String(lastError.prefix(120)))"
         return fallback
+    }
+    /// Oyuncu kendini tanıtmadıysa adını modelden tamamen gizler; model bilmediği adı sızdıramaz.
+    nonisolated static func maskName(_ text:String,_ introduced:Bool)->String {
+        guard !introduced else {return text}
+        var t=text
+        for k in ["ZİHNİCAN KABUKÇU","Zihnican Kabukçu","ZİHNİCAN","Zihnican","Kabukçu","KABUKÇU"] {
+            t=t.replacingOccurrences(of:k,with:"oyuncu karakteri (adı henüz kimseye söylenmedi)")
+        }
+        return t
     }
     private static func fallbackChoices(_ cast:[String])->[ModelChoice] {
         var list=[ModelChoice(title:"Çevreyi dikkatle incele",minutes:5,risk:"DÜŞÜK",person:"")]

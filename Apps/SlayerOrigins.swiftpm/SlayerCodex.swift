@@ -312,7 +312,8 @@ enum CodexSeeds {
     NPC'LER: Herkesin kendi iradesi, bilgisi ve gündemi var. Oyuncuya dalkavukluk etmezler, her şakaya gülmezler; itiraz eder, reddeder, korkar, yanılır. Bir karakter yalnızca kendi gördüğünü/duyduğunu bilir (dosyasındaki HAFIZA).
     AI'LAR: VEGA ve Red Queen bedeni olmayan yapay zekâlardır; konsol, hoparlör ve ekranlardan konuşurlar, yürümezler.
     SÜREKLİLİK: Önceki sahneyi tekrar anlatma. Olmamış olay, oyuncu sözü ya da ortak geçmiş uydurma. Bilinmeyen bilinmez.
-    BİÇİM: 2–4 kısa paragraf. Konuşmalar ayrı satırda: AD: "söz" (ör. ELARA: "..."). Aynı cümleyi veya paragrafı asla tekrar yazma. Sayı, zar, HP, kural adı söyleme; NPC'ler istatistik konuşmaz.
+    BİLGİ: NPC'ler oyuncu hakkında yalnızca onun kendi söylediklerini ve gördüklerini bilir; adını ve mesleğini o söylemeden bilmezler.
+    BİÇİM: 3–6 akıcı paragraf; kesik kısa cümle dizilerinden kaçın. Konuşmalar ayrı satırda: AD: "söz" (ör. ELARA: "..."). Aynı cümleyi veya paragrafı asla tekrar yazma. Sayı, zar, HP, kural adı söyleme; NPC'ler istatistik konuşmaz.
     """
 
     static let player = """
