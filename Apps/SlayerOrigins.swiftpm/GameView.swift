@@ -493,6 +493,7 @@ struct GameView: View {
         let xpLow = RPGState.xpThreshold(s.level), xpHigh = RPGState.xpThreshold(s.level + 1)
         return HStack(spacing: 10) {
             meter("HP", "\(s.hp)/\(s.maxHP)", Double(s.hp), Double(max(s.maxHP, 1)), OriginsTheme.blood)
+            meter("EN", "\(s.energy ?? 100)/100", Double(s.energy ?? 100), 100, OriginsTheme.phosphor)
             meter("XP · L\(s.level)", "\(s.xp)", Double(s.xp - xpLow), Double(max(xpHigh - xpLow, 1)), OriginsTheme.gold)
             VStack(alignment: .leading, spacing: 6) {
                 HUDLabel(text: "Kredi", color: OriginsTheme.phosphor)
@@ -688,8 +689,7 @@ struct GameView: View {
                         panel("GM talimatı", OriginsTheme.dim) {
                             editor("Oyun dışı talimat", $draft.gm)
                             DisclosureGroup("Geliştirici: manuel zar denetimi") {
-                                Toggle("Manuel eşik (prototip)", isOn: $draft.check)
-                                if draft.check { Stepper("Eşik: \(draft.threshold)", value: $draft.threshold, in: 6...95) }
+                                Text("Eşik motorun sabit formülüyle hesaplanır.")
                             }
                             .font(.caption).tint(OriginsTheme.dim)
                         }
@@ -835,7 +835,7 @@ struct GameView: View {
                             draft.target = on ? "" : h
                             if draft.target == h && draft.primary != "FIRING RETREAT" { draft.primary = "ATTACK" }
                         } label: {
-                            Label(h, systemImage: on ? "scope" : "circle.dashed")
+                            Label("\(h) · HP \(s.enemyHealth?[h] ?? RPGCombatBalance.health(h))", systemImage: on ? "scope" : "circle.dashed")
                                 .font(.system(size: 13, weight: .bold, design: .monospaced))
                                 .padding(.horizontal, 12).padding(.vertical, 8)
                                 .foregroundStyle(on ? Color.black : OriginsTheme.blood)
@@ -860,6 +860,12 @@ struct GameView: View {
                         .font(.callout)
                 }
                 editor("Serbest eylem / savaş narası", $draft.free)
+                if ["ATTACK","FIRING RETREAT"].contains(draft.primary) {
+                    ForEach(["NORMAL","INTENSIVE","ULTRA"],id:\.self) { mode in
+                        let plan=RPGCombatBalance.plan(draft.equipment,mode:mode,state:s)
+                        Text("\(mode) · D: \(plan.damage) · T: \(plan.threshold) · EN: \(plan.energy) / \(s.energy ?? 100)").font(.caption.monospaced())
+                    }
+                }
                 Text("ROUND: \(draft.primary)\(draft.target.isEmpty ? "" : " → " + draft.target)").font(.caption.monospaced()).foregroundStyle(OriginsTheme.ember)
             }
             dialoguePanel(s)

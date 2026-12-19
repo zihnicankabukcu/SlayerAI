@@ -133,7 +133,7 @@ enum RPGLiving {
         switch (success, critical) {
         case (true, true): return 70
         case (true, false): return 40
-        case (false, false): return 10
+        case (false, false): return 0
         default: return -20
         }
     }

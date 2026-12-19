@@ -177,7 +177,7 @@ enum RPGEconomy {
     static func refreshBoard(_ s: inout RPGState) {
         var list = s.contracts ?? []
         for i in list.indices where list[i].status == "OFFERED" && (list[i].expiresDay < s.day || list[i].source == "BOARD") { list[i].status = "EXPIRED" }
-        s.contracts = Array(list.suffix(60))
+        s.contracts = list
     }
 
     /// Anlatıcının "İŞ:" satırından hikâye kaynaklı teklif.  Biçim: işveren | görev | C02 | geniş/normal | acil/normal

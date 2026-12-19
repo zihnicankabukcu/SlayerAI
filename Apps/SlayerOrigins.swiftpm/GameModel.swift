@@ -78,6 +78,7 @@ struct RPGPending: Codable {
     var counterContractID: UUID? = nil
     var counterPercent: Int? = nil
     var dueRequests: [UUID]? = nil
+    var attack: RPGAttackPlan? = nil
 }
 struct RPGReceipt: Codable {
     var id = UUID()
@@ -131,6 +132,10 @@ struct RPGState: Codable {
     var contacts: [RPGContact]? = nil     // kime ulaşabildiği (yüz yüze / VEGA / telsiz)
     var requests: [RPGRequest]? = nil     // VEGA araştırmaları ve rezervasyonlar
     var checkpoint = ""
+    // Optional fields preserve existing V1 saves.
+    var enemyHealth: [String:Int]? = nil
+    var energy: Int? = nil
+    var halfRound: Bool? = nil
     var updated = Date()
     var level: Int {
         var l = 1
@@ -199,12 +204,12 @@ struct RPGEngine {
     }
     static func category(_ x:Int) -> String {
         switch x {
-        case 1...5: return "Büyük felaket"
-        case 6...20: return "Büyük düşman saldırısı"
-        case 21...40: return "Yerel çatışma / ciddi tehdit"
-        case 41...55: return "Bağımsız operasyon / düşman hareketi"
-        case 56...70: return "Keşif / bağlantı / uygun giriş"
-        case 71...85: return "Müttefik kazanımı"
+        case 1...10: return "Büyük felaket"
+        case 11...30: return "Büyük düşman saldırısı"
+        case 31...55: return "Yerel çatışma / ciddi tehdit"
+        case 56...65: return "Bağımsız operasyon / düşman hareketi"
+        case 66...75: return "Keşif / bağlantı / uygun giriş"
+        case 76...85: return "Müttefik kazanımı"
         case 86...95: return "Bilimsel veya teknolojik kazanım"
         default: return "Büyük stratejik başarı"
         }
@@ -591,8 +596,8 @@ struct ModelScene: Decodable {
             }
             if draft.finishBlock && !s.combat && !gmOnly {command += "\nBLOCK END: close the completed decision block, without inventing player actions."}
             if !draft.gm.isEmpty {command += "\nGM ONLY: \(draft.gm)"}
-            if s.combat {command += "\nABSTRACT COMBAT: \(draft.primary) | \(draft.target) | \(draft.equipment) | \(draft.intensity) | \(draft.auxiliary.joined(separator:", "))"; duration=1}
-            if duration==0 && !startScene && !gmOnly && flow.isEmpty && ordered.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty {duration=5}
+            if s.combat {command += "\nABSTRACT COMBAT: \(draft.primary) | \(draft.target) | \(draft.equipment) | \(draft.intensity) | \(draft.auxiliary.joined(separator:", "))"; duration=s.halfRound == true ? 1 : 0}
+            if duration==0 && !s.combat && !startScene && !gmOnly && flow.isEmpty && ordered.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty {duration=5}
             guard duration <= 720 else {throw RPGError.message("12 saati aşan kişisel eylemleri böl; süre sessizce kısaltılmadı.")}
             duration=startScene || gmOnly ? 0 : max(0,duration)
             guard command.count<=1400 else {throw RPGError.message("Karar paketi 1400 karakterden uzun. Model kapasitesi için daha kısa paket kullan; hiçbir metin sessizce kesilmedi.")}
@@ -608,8 +613,39 @@ struct ModelScene: Decodable {
             let finalRisk=counterPct.map{RPGLiving.counterRisk($0)} ?? risk
             let finalSkill=counterPct != nil ? negoSkill : skill
             let needCheck=combatTurn || RPGRules.rank(finalRisk) >= 2 || contractTitle != nil || counterPct != nil
-            let threshold=draft.check ? draft.threshold : RPGRules.threshold(risk:finalRisk,skill:finalSkill,state:s)
-            s.pending=RPGEngine.prepare(state:s,command:command,minutes:duration,finish:draft.finishBlock,opening:startScene,gmOnly:gmOnly,check:draft.check || needCheck,threshold:threshold)
+            var threshold=RPGRules.threshold(risk:finalRisk,skill:finalSkill,state:s)
+            var attack: RPGAttackPlan? = nil
+            if combatTurn {
+                if ["ATTACK","FIRING RETREAT"].contains(draft.primary) {
+                    guard draft.equipment.isEmpty || (s.inventory[draft.equipment] ?? 0) > 0 else { throw RPGError.message("Ekipman envanterde yok.") }
+                    guard RPGEngine.visibleHostiles(s).contains(draft.target) else { throw RPGError.message("Geçerli hedef seç.") }
+                    attack = RPGCombatBalance.plan(draft.equipment, mode:draft.intensity, state:s)
+                    if draft.intensity == "AUTO" {
+                        let hp = s.enemyHealth?[draft.target] ?? RPGCombatBalance.health(draft.target)
+                        let plans = ["NORMAL","INTENSIVE","ULTRA"].map { RPGCombatBalance.plan(draft.equipment, mode:$0, state:s) }.filter { $0.energy <= (s.energy ?? 100) }
+                        attack = plans.first(where: { $0.damage >= hp }) ?? plans.last
+                    }
+                    guard let selected = attack, selected.energy <= (s.energy ?? 100) else { throw RPGError.message("Bu saldırı için EN yetersiz.") }
+                    threshold = selected.threshold
+                } else if draft.primary == "DEFEND" { threshold = 35 }
+                else if draft.primary == "RETREAT" { threshold = 45; guard (s.energy ?? 100) >= 3 else { throw RPGError.message("Geri çekilmek için EN yetersiz.") } }
+            }
+            s.pending=RPGEngine.prepare(state:s,command:command,minutes:duration,finish:draft.finishBlock,opening:startScene,gmOnly:gmOnly,check:needCheck,threshold:threshold)
+            s.pending?.attack=attack
+            if combatTurn {
+                var rng = SystemRandomNumberGenerator()
+                var dice = s.pending?.dice ?? []
+                let defence = draft.primary == "DEFEND" && dice.first(where: { $0.threshold != nil }).map { $0.result == "SUCCESS" || $0.result == "CRITICAL SUCCESS" } == true
+                // Roll each hostile independently, before narrative. Insert before world ticks, then renumber.
+                let world = dice.filter { $0.threshold == nil }
+                dice.removeAll { $0.threshold == nil }
+                for name in RPGEngine.visibleHostiles(s) {
+                    dice.append(RPGDie(id:0,subject:"ENEMY: "+name,threshold:defence ? 85 : 65,value:Int.random(in:1...100,using:&rng),minute:s.minute))
+                }
+                dice += world
+                for i in dice.indices { dice[i].id = s.dice.count+i+1 }
+                s.pending?.dice=dice
+            }
             s.pending?.risk=finalRisk; s.pending?.skill=finalSkill
             if combatTurn {s.pending?.combatAction=draft.primary+"|"+draft.target}
             s.pending?.contractID=contractTitle?.id
@@ -648,7 +684,17 @@ struct ModelScene: Decodable {
                 next.credits += answer.creditsDelta
                 next.personalKills += answer.personalKills; next.teamKills += answer.teamKills
                 next.dice.append(contentsOf:pending.dice)
-                if let sk=pending.skill, pending.dice.contains(where:{$0.threshold != nil}) {next.skillXP[sk,default:0]+=1}
+                if let sk=pending.skill, pending.dice.contains(where:{$0.threshold != nil}) {RPGRules.gainSkill(sk,amount:answer.personalKills > 0 ? 2 : 1,state:&next)}
+                if pending.combatAction != nil {
+                    let outcome=RPGRules.outcome(state:s,pending:pending)
+                    next.energy=min(100,max(0,(s.energy ?? 100)-outcome.energyCost))
+                    next.halfRound = !(s.halfRound ?? false)
+                    if let hp=outcome.targetHP, let target=pending.combatAction?.components(separatedBy:"|").dropFirst().first {
+                        var health=next.enemyHealth ?? [:]
+                        health[target]=hp
+                        next.enemyHealth=health
+                    }
+                }
                 for die in pending.dice where die.threshold==nil {next.note("WORLD","CHECK \(die.id): \(die.subject) / \(die.value) / \(RPGEngine.category(die.value))")}
                 for item in answer.items.prefix(20) {
                     let name=item.name.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -665,6 +711,11 @@ struct ModelScene: Decodable {
                 for name in (pending.opening ? [] : Array(answer.knownNPCs.prefix(20))) where validName(name) && !next.knownNPCs.contains(name) {next.knownNPCs.append(name)}
                 var seenHostiles=Set<String>()
                 next.hostiles=answer.hostiles.map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{validName($0) && !RPGEngine.isOpeningSlayer($0,state:s) && seenHostiles.insert($0).inserted}.prefix(20).map{$0}
+                if pending.combatAction == nil {
+                    var health=next.enemyHealth ?? [:]
+                    for name in next.hostiles { health[name]=RPGCombatBalance.health(name) }
+                    next.enemyHealth=health
+                }
                 if pending.opening {
                     // Opening constitution guarantees observation, not allegiance.
                     for name in Self.openingCast where !next.knownNPCs.contains(where:{$0.localizedCaseInsensitiveContains(name)}) {next.knownNPCs.append(name)}
@@ -672,7 +723,8 @@ struct ModelScene: Decodable {
                     if !next.knownNPCs.contains(where:RPGEngine.isSlayer) {next.knownNPCs.append("Doom Slayer")}
                     next.note("UNCERTAINTY","V1.0 açılışındaki Slayer düşman sınıflandırması kaldırıldı; ittifak varsayılmadı.")
                 }
-                if !answer.location.isEmpty && !answer.location.contains("R-000") {next.location=String(answer.location.prefix(250))}
+                let retreat=pending.combatAction.map { $0.hasPrefix("RETREAT") || $0.hasPrefix("FIRING RETREAT") } == true && RPGRules.outcome(state:s,pending:pending).success
+                if (!s.combat || retreat) && !answer.location.isEmpty && !answer.location.contains("R-000") {next.location=String(answer.location.prefix(250))}
                 for note in (pending.opening ? [] : Array(answer.notes.prefix(25))) {
                     let category=note.category.uppercased()
                     next.note(allowedCategories.contains(category) ? category:"UNCERTAINTY",String(note.text.prefix(1200)))
@@ -693,10 +745,10 @@ struct ModelScene: Decodable {
                 }
                 if answer.notes.contains(where:{$0.category.uppercased() == "DECISION REQUIRED"}) || answer.combatActive {next.autonomousFlow=false}
                 next.opened=true
-                next.combat = pending.opening ? false : answer.combatActive
+                next.combat = pending.opening ? false : !next.hostiles.isEmpty
                 next.round=next.combat ? (s.combat ? s.round+1:1):0
                 next.note("CHRONICLE",pending.command+"\n"+next.scene)
-                next.note("MECHANICS","XP +\(answer.xpGain); HP \(answer.hpDelta); CR \(answer.creditsDelta); personal/team kill +\(answer.personalKills)/\(answer.teamKills). Model önerisi; sınır ve toplam denetimi uygulandı.")
+                next.note("MECHANICS","XP +\(answer.xpGain); HP \(answer.hpDelta); CR \(answer.creditsDelta); personal/team kill +\(answer.personalKills)/\(answer.teamKills). Motor sonucu; envanter ve sahne önerileri ayrıca denetlendi.")
                 if !pending.opening && !s.combat && !next.combat && (pending.finishBlock || s.block != next.block || s.day != next.day) {
                     next.completed+=1;next.turn=next.completed+1
                     if next.completed.isMultiple(of:10) {next.checkpoint="TURN \(next.completed) · DAY \(next.day) \(RPGState.time(next.minute))";next.note("CHECKPOINT",next.checkpoint)}
@@ -748,7 +800,8 @@ struct ModelScene: Decodable {
             if s.draft.flowAction == "SPEAK" && next.autonomousFlow == true {next.draft.extraPerson=s.draft.extraPerson;next.draft.extraChannel=s.draft.extraChannel}
             try commit(next)
             if !pending.opening && !pending.gmOnly && !answer.memory.isEmpty {
-                codex?.remember(next.present ?? [],"TURN \(s.turn) · DAY \(s.day) \(RPGState.time(s.minute)) · "+answer.memory,campaign:next.campaignID)
+                let witnesses=(s.present ?? []).filter { (next.present ?? []).contains($0) }
+                codex?.remember(witnesses,"TURN \(s.turn) · DAY \(s.day) \(RPGState.time(s.minute)) · "+answer.memory,campaign:next.campaignID)
             }
             liveScene=""
             status="İşlem tamamlandı · kayıt \(next.revision) · TURN \(next.turn) · \(RPGState.time(next.minute))"
@@ -866,7 +919,7 @@ struct ModelScene: Decodable {
         OYUNCUNUN EYLEMİ (\(p.minutes) dk):
         \(p.command)
 
-        GÖREV: Bu eylemin sonucunu anlatan YENİ sahneyi yaz: 3–6 paragraf, yaklaşık 250–450 kelime.
+        GÖREV: Bu eylemin sonucunu anlatan YENİ sahneyi yaz: normalde 2–5 paragraf; kısa rutinler bir paragraf. Korku ve gerilim güçlü, sonuçları somut tut; tekrarlanan kapı, terminal, tarama, izin ve boş diyalog döngüsü YASAK. Oyuncu laboratuvardan çıkmayı seçtiyse ve motor başarısızlık veya mevcut çatışma belirtmediyse koridora gerçekten geç, YER alanını güncelle; yeni keyfi engel yaratma. Güvenli rutinleri tek sahnede tamamla. Önemli korku, savaş ve duygusal sahneye yeterli alan ver. Her zaman ilerlemeye yarayan net, somut seçenek sun.
         ÜSLUP: Akıcı, doğal, edebi bir Türkçe kullan; iyi bir Türk korku romanı gibi oku. Kısa ve uzun cümleleri karıştır; art arda kopuk, kesik kısa cümlelerden ve çeviri kokan kalıplardan kaçın. Duyuları kullan (koku, ses, ışık, sıcaklık, doku) ama abartma. Önce oyuncunun eyleminin doğrudan sonucunu göster, sonra sahneyi ilerlet.
         KARAKTERLER: Sahnede aynı anda en fazla iki karakter gerçekten konuşsun; diğerleri susar ya da tek kısa tepki verir. Her karakter kendi sesiyle konuşsun, mantıklı ve tutarlı cümleler kursun. Yer adlarını kişi adlarıyla karıştırma (Prometheus Prime bir şehir/kolonidir, kimsenin adı değildir).
         Oyuncuya "sen" diye hitap et ("oyuncu" kelimesini kullanma). Oyuncunun ağzından söz, düşünce veya duygu yazma; yalnızca NPC'ler konuşur. Aynı bilgiyi tekrar etme. Önemli bir soru, teklif veya tehlike anında dur.
@@ -900,12 +953,24 @@ struct ModelScene: Decodable {
         var scene=ModelScene(narrative:narrative)
         let footer=NarrativeText.status(parts.status)
         let others=codex.characters()
-        let present=others.filter{c in ([c.name]+c.aliases).contains{a in let k=RPGCodex.norm(a);return k.count>=3 && RPGCodex.norm(narrative).contains(k)}}.map(\.name)
+        let speakerLines=narrative.components(separatedBy:.newlines).compactMap { line -> String? in
+            guard let colon=line.firstIndex(of:":") else { return nil }
+            return RPGCodex.norm(String(line[..<colon]))
+        }
+        let present=others.filter{c in ([c.name]+c.aliases).contains{a in let k=RPGCodex.norm(a);return k.count>=3 && speakerLines.contains(k)}}.map(\.name)
         scene.present=present.isEmpty ? cast : codex.canonical(present)
         scene.knownNPCs=scene.present
         if let y=footer["YER"], y.count>=3 {scene.location=y}
+        if !s.combat && outcome.success && s.day == 1 && RPGCodex.norm(s.location).contains("laboratuvar") && !RPGCodex.norm(s.location).contains("koridor") &&
+            RPGCodex.norm(p.command).contains("laboratuvardan cik ve koridora ilerle") {
+            scene.location="R-001 | Mars | Prometheus Prime | Laboratuvar servis koridoru"
+        }
         var hostiles=(footer["DÜŞMAN"] ?? "").components(separatedBy:",").map{$0.trimmingCharacters(in:.whitespaces)}.filter{$0.count>=2 && !["yok","-"].contains($0.lowercased())}
-        if let k=outcome.killed {hostiles.removeAll{$0.localizedCaseInsensitiveContains(k) || k.localizedCaseInsensitiveContains($0)}}
+        if p.combatAction != nil {
+            let primary=p.combatAction?.components(separatedBy:"|").first ?? ""
+            if ["RETREAT","FIRING RETREAT"].contains(primary) && outcome.success { hostiles=[] }
+            else { hostiles=s.hostiles.filter { $0 != outcome.killed } }
+        }
         scene.hostiles=hostiles
         scene.combatActive = !hostiles.isEmpty
         for raw in (footer["EŞYA"] ?? "").components(separatedBy:",") {
@@ -936,6 +1001,11 @@ struct ModelScene: Decodable {
         }
         // Sahneyi yazan model seçenekleri de yazdıysa onlar kullanılır (sahneye en uygun olanlar).
         scene.choices=narratorChoices.isEmpty ? Self.fallbackChoices(scene.present) : narratorChoices
+        if !scene.combatActive && RPGCodex.norm(scene.location.isEmpty ? s.location : scene.location).contains("laboratuvar") && !RPGCodex.norm(scene.location.isEmpty ? s.location : scene.location).contains("koridor") && s.day == 1 {
+            if !scene.choices.contains(where:{ RPGCodex.norm($0.title).contains("koridor") }) {
+                scene.choices.insert(ModelChoice(title:"Laboratuvardan çık ve koridora ilerle",minutes:5,risk:"DÜŞÜK",person:""),at:0)
+            }
+        }
         if scene.present.isEmpty {scene.present=cast}
         return scene
     }

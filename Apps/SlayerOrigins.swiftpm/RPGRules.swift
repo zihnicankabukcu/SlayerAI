@@ -35,8 +35,29 @@ enum RPGRules {
     /// Risk tabanı + beceriye göre başarı eşiği (d100, eşik ve üstü başarı).
     static func threshold(risk: String, skill: String?, state: RPGState) -> Int {
         let base = ["YOK": 10, "DÜŞÜK": 30, "ORTA": 50, "YÜKSEK": 65, "KRİTİK": 80][risk] ?? 50
-        let level = skill.flatMap { state.skills[$0] } ?? 40
-        return min(95, max(6, base + (40 - level) / 2))
+        let level = skill.flatMap { state.skills[$0] } ?? 6
+        return effectiveThreshold(base: base, skill: level, level: state.level)
+    }
+
+    static func effectiveThreshold(base: Int, skill: Int, level: Int, modifier: Int = 0) -> Int {
+        min(95, max(10, base - Int(floor(0.35 * Double(skill - 6))) - Int(floor(0.1 * Double(level - 2))) + modifier))
+    }
+
+    static func gainSkill(_ name: String, amount: Int, state: inout RPGState) {
+        guard var level = state.skills[name], level < 100,
+              !["Argent", "Astral", "İlahi", "Şeytani"].contains(name) else { return }
+        var points = state.skillXP[name, default: 0] + amount
+        let before = level
+        while level < 100 {
+            let cost = level < 20 ? 10 : level < 40 ? 15 : level < 60 ? 25 : level < 80 ? 40 : level < 90 ? 60 : 100
+            guard points >= cost else { break }
+            points -= cost
+            level += 1
+        }
+        state.skills[name] = level
+        state.skillXP[name] = points
+        if level != before { state.note("TRAINING", "\(name): \(before) → \(level)") }
+
     }
 
     struct Outcome {
@@ -49,6 +70,8 @@ enum RPGRules {
         var kills = 0
         var killed: String? = nil
         var skill: String? = nil
+        var targetHP: Int? = nil
+        var energyCost = 0
         var narratorBrief = ""       // anlatıcı için kesin talimat
     }
 
@@ -65,7 +88,6 @@ enum RPGRules {
             o.label = ["CRITICAL FAILURE": "KRİTİK BAŞARISIZLIK", "CRITICAL SUCCESS": "KRİTİK BAŞARI",
                        "SUCCESS": "BAŞARI", "FAILURE": "BAŞARISIZLIK"][r] ?? r
         }
-        let margin = check.map { abs($0.value - ($0.threshold ?? 50)) } ?? 0
         let rk = rank(risk)
 
         if let action = p.combatAction {
@@ -75,32 +97,44 @@ enum RPGRules {
             let target = parts.count > 1 ? parts[1] : ""
             switch (primary, o.success) {
             case ("ATTACK", true), ("FIRING RETREAT", true):
-                if !target.isEmpty && (o.critical || margin >= 15 || primary == "ATTACK") {
-                    o.killed = target; o.kills = 1; o.xp = 20 + (o.critical ? 15 : 0)
-                } else { o.xp = 8 }
-            case ("ATTACK", false), ("SPECIAL ACTION", false):
-                o.hp = -(8 + margin / 3 + (o.critical ? 12 : 0))
-            case ("DEFEND", true): o.xp = 5
-            case ("DEFEND", false): o.hp = -(4 + margin / 5)
-            case ("RETREAT", _), ("FIRING RETREAT", false):
-                o.hp = o.success ? 0 : -(5 + margin / 4)
-            default: o.xp = o.success ? 10 : 2
+                if !target.isEmpty, let attack = p.attack {
+                    let previous = s.enemyHealth?[target] ?? RPGCombatBalance.health(target)
+                    let damage = o.critical ? Int((Double(attack.damage) * 1.5).rounded(.toNearestOrAwayFromZero)) : attack.damage
+                    o.targetHP = max(0, previous - damage)
+                    if o.targetHP == 0 { o.killed = target; o.kills = 1; o.xp = RPGCombatBalance.reward(target) }
+                }
+            case ("ATTACK", false), ("SPECIAL ACTION", false): break
+            case ("DEFEND", _): break
+            case ("RETREAT", _), ("FIRING RETREAT", false): break
+            default: break
             }
-            o.hp = max(-60, o.hp)
+            o.energyCost = p.attack?.energy ?? (primary == "RETREAT" ? 3 : 0)
+            if primary == "DEFEND" { o.energyCost = -(o.success ? (o.critical ? 5 : 3) : 1) }
+            // Each surviving hostile has an independent, pre-recorded roll.
+            if !(["RETREAT", "FIRING RETREAT"].contains(primary) && o.success) {
+                for die in p.dice where die.subject.hasPrefix("ENEMY: ") {
+                    let name = String(die.subject.dropFirst(7))
+                    if name == o.killed { continue }
+                    if die.result == "SUCCESS" || die.result == "CRITICAL SUCCESS" {
+                        let damage = RPGCombatBalance.enemyDamage(name)
+                        o.hp -= die.result == "CRITICAL SUCCESS" ? Int((Double(damage) * 1.5).rounded(.toNearestOrAwayFromZero)) : damage
+                    }
+                }
+            }
         } else if check != nil {
             if o.success {
                 o.xp = [2, 5, 12, 25, 40][rk] + (o.critical ? 10 : 0)
             } else {
                 o.xp = [1, 2, 4, 8, 12][rk]            // başarısızlıktan da öğrenilir
-                let base = [0, 0, 5, 10, 18][rk]
-                o.hp = base == 0 ? 0 : -(base + margin / 4 + (o.critical ? base : 0))
-                o.hp = max(-50, o.hp)
+                // A failed abstract check is not automatically physical damage.
+                o.hp = 0
             }
         } else if !p.opening && !p.gmOnly {
-            o.xp = rk >= 1 ? 3 : 1
+            o.xp = 0 // Routine actions cannot farm XP.
         }
         if p.counterContractID != nil { o.hp = 0; o.xp = min(o.xp, 5) }   // pazarlık yaralamaz
         o.narratorBrief = brief(o, risk: risk, check: check != nil, combat: p.combatAction != nil)
+        if let hp = o.targetHP, hp > 0 { o.narratorBrief += "\nHedef isabet aldı fakat hâlâ yaşıyor; öldüğünü veya kaybolduğunu yazma." }
         return o
     }
 
