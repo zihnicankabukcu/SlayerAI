@@ -51,11 +51,12 @@ enum RPGLiving {
     static func vendors(_ s: RPGState) -> [RPGContact] { contacts(s).filter { $0.role == "SATICI" } }
 
     /// Konuşulabilecek herkes: sahnedekiler yüz yüze, diğer temaslar VEGA/telsiz üzerinden.
-    static func talkTargets(_ s: RPGState) -> [(name: String, channel: String)] {
+    struct TalkTarget: Hashable { let name: String; let channel: String }
+    static func talkTargets(_ s: RPGState) -> [TalkTarget] {
         let present = s.present ?? []
-        var out = present.map { ($0, "Yüz yüze") }
+        var out = present.map { TalkTarget(name: $0, channel: "Yüz yüze") }
         for c in contacts(s) where !present.contains(c.name) {
-            out.append((c.name, c.name == "VEGA" ? "Yüz yüze" : (c.channel == "Yüz yüze" ? "VEGA" : c.channel)))
+            out.append(TalkTarget(name: c.name, channel: c.name == "VEGA" ? "Yüz yüze" : (c.channel == "Yüz yüze" ? "VEGA" : c.channel)))
         }
         return out
     }
