@@ -1,7 +1,13 @@
-name: SLAYER AI TestFlight
+name: TestFlight
 
 on:
   workflow_dispatch:
+    inputs:
+      app:
+        description: "Hangi uygulama"
+        type: choice
+        options: ["both", "SlayerAI", "SlayerOrigins"]
+        default: "both"
 
 permissions:
   contents: read
@@ -10,6 +16,10 @@ jobs:
   deploy:
     runs-on: macos-26
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ["SlayerAI", "SlayerOrigins"]
 
     steps:
       - name: Checkout
@@ -17,11 +27,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Extract SlayerAI
-        run: |
-          unzip -q SlayerAI_MLX.zip -d extracted
-
-      - name: Sign and upload to TestFlight
+      - name: Sign and upload ${{ matrix.app }} to TestFlight
+        if: inputs.app == 'both' || inputs.app == matrix.app
         env:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -37,7 +44,7 @@ jobs:
 
           openssl pkey -in "$KEY_PATH" -noout
 
-          cd extracted/SlayerAI.swiftpm
+          cd "Apps/${{ matrix.app }}.swiftpm"
 
           BUILD_NUMBER=$((100 + GITHUB_RUN_NUMBER * 10 + GITHUB_RUN_ATTEMPT))
 
@@ -52,14 +59,13 @@ jobs:
             -scheme "$SCHEME" \
             -configuration Release \
             -destination "generic/platform=iOS" \
-            -archivePath "$RUNNER_TEMP/SlayerAI.xcarchive" \
+            -archivePath "$RUNNER_TEMP/${{ matrix.app }}.xcarchive" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             DEVELOPMENT_TEAM=Q67D2ZZ94B \
             CODE_SIGN_STYLE=Automatic \
-            CODE_SIGN_ENTITLEMENTS="$GITHUB_WORKSPACE/.github/SlayerAI.entitlements" \
             CODE_SIGN_IDENTITY=- \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             archive
@@ -81,7 +87,7 @@ jobs:
           EOF
 
           xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/SlayerAI.xcarchive" \
+            -archivePath "$RUNNER_TEMP/${{ matrix.app }}.xcarchive" \
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
             -exportPath "$RUNNER_TEMP/export" \
             -allowProvisioningUpdates \

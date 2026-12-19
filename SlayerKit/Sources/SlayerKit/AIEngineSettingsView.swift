@@ -1,0 +1,108 @@
+import SwiftUI
+
+/// İki uygulamanın da ayar ekranına gömdüğü yapay zekâ bölümleri (bir `Form` içinde kullanılır).
+public struct AIEngineSettingsSections: View {
+    @ObservedObject var engine: AIEngine
+    @State private var keyDraft = ""
+    @State private var testResult = ""
+    @State private var testing = false
+
+    public init(engine: AIEngine) { self.engine = engine }
+
+    private var p: AIProvider { engine.provider }
+
+    public var body: some View {
+        Group {
+            Section {
+                Picker("Sağlayıcı", selection: $engine.settings.provider) {
+                    ForEach(AIProvider.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Yapay zekâ")
+            } footer: {
+                Text("Her sağlayıcının anahtarı ve model seçimi ayrı saklanır; istediğin an aralarında geçebilirsin.")
+            }
+
+            Section {
+                if engine.hasKey(p) {
+                    Label("Anahtar kayıtlı", systemImage: "key.fill").foregroundStyle(.green)
+                }
+                SecureField(engine.hasKey(p) ? "Değiştirmek için yeni anahtar yapıştır" : "API anahtarını yapıştır", text: $keyDraft)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                HStack {
+                    Button("Kaydet") { engine.setKey(keyDraft, for: p); keyDraft = "" }
+                        .disabled(keyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Spacer()
+                    if engine.hasKey(p) {
+                        Button("Anahtarı sil", role: .destructive) { engine.setKey("", for: p) }
+                    }
+                }
+                .buttonStyle(.borderless)
+                Link(destination: p.keyPage) { Label("\(p.company) anahtar sayfasını aç", systemImage: "arrow.up.right.square") }
+            } header: {
+                Text("\(p.company) API anahtarı")
+            } footer: {
+                Text("Anahtar yalnızca bu cihazın Keychain'inde saklanır; hiçbir dosyaya ya da GitHub'a yazılmaz.")
+            }
+
+            Section {
+                let list = engine.catalog(for: p)
+                if list.isEmpty {
+                    Text(engine.hasKey(p) ? "Model listesi henüz çekilmedi." : "Önce anahtarı kaydet; model listesi otomatik gelir.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker("Ana model", selection: Binding(get: { engine.model }, set: { engine.setModel($0) })) {
+                        ForEach(options(list, including: engine.model), id: \.self) { Text($0).tag($0) }
+                    }
+                    Picker("Yardımcı model", selection: Binding(get: { engine.settings.utilityModels[p.rawValue] ?? "" },
+                                                               set: { engine.setUtilityModel($0) })) {
+                        Text("Ana modelle aynı").tag("")
+                        ForEach(options(list, including: engine.settings.utilityModels[p.rawValue] ?? ""), id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                TextField("Model adını elle yaz", text: Binding(get: { engine.settings.models[p.rawValue] ?? "" }, set: { engine.setModel($0) }))
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button {
+                    Task { await engine.fetchModels() }
+                } label: {
+                    Label(engine.loadingModels ? "Yükleniyor…" : "Model listesini yenile", systemImage: "arrow.clockwise")
+                }
+                .disabled(!engine.hasKey(p) || engine.loadingModels)
+                if p == .anthropic {
+                    Picker("Düşünme eforu", selection: $engine.settings.effort) {
+                        Text("Düşük · hızlı, ucuz").tag("low")
+                        Text("Orta").tag("medium")
+                        Text("Yüksek · en akıllı").tag("high")
+                    }
+                }
+            } header: {
+                Text("Model")
+            } footer: {
+                Text("Yardımcı model; seçenek çıkarma, özet gibi küçük işleri daha ucuza yapar.")
+            }
+
+            Section {
+                Button(testing ? "Test ediliyor…" : "Bağlantıyı test et") {
+                    testing = true; testResult = ""
+                    Task { testResult = await engine.testConnection(); testing = false }
+                }
+                .disabled(!engine.isReady || testing)
+                if !testResult.isEmpty {
+                    Text(testResult).font(.caption).foregroundStyle(testResult.hasPrefix("✓") ? .green : .orange)
+                }
+                LabeledContent("Bu ay", value: "\(engine.usage.requests) istek · \(engine.usage.input / 1000)K girdi · \(engine.usage.output / 1000)K çıktı · \(engine.usage.cached / 1000)K önbellek")
+                Button("Sayacı sıfırla", role: .destructive) { engine.resetUsage() }
+                if !engine.status.isEmpty { Text(engine.status).font(.caption).foregroundStyle(.secondary) }
+            } header: {
+                Text("Bağlantı ve kullanım")
+            } footer: {
+                Text("Gerçek ücret sağlayıcının faturalandırma sayfasında görünür.")
+            }
+        }
+    }
+
+    private func options(_ list: [String], including current: String) -> [String] {
+        current.isEmpty || list.contains(current) ? list : [current] + list
+    }
+}
