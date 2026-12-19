@@ -85,7 +85,52 @@ struct CodexCharacter {
     /// Kampanya etiketi: anılar yalnızca kendi kampanyasında görünür.
     nonisolated static func tag(_ campaign: String) -> String { "[K:\(campaign.prefix(8))]" }
 
-    func context(for names: [String], campaign: String, memoryLines: Int = 6, profileLimit: Int = 900) -> String {
+    private var memoryRoot: URL { root.appendingPathComponent("Hafiza", isDirectory: true) }
+
+    private func memoryURL(_ character: CodexCharacter, campaign: String) -> URL? {
+        guard let id = UUID(uuidString: campaign) else { return nil }
+        return memoryRoot.appendingPathComponent(id.uuidString, isDirectory: true)
+            .appendingPathComponent(character.url.lastPathComponent)
+    }
+
+    /// Preserve original bytes before removing legacy inline memories. Never overwrite an archive.
+    func archiveLegacyMemory() throws {
+        let fm = FileManager.default
+        let archive = memoryRoot.appendingPathComponent("EskiProfilArsivi", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        for c in characters() where !c.memory.isEmpty {
+            let original = try Data(contentsOf: c.url)
+            guard let raw = String(data: original, encoding: .utf8),
+                  let header = raw.range(of: Self.memoryHeader) else { continue }
+            try fm.createDirectory(at: archive, withIntermediateDirectories: true)
+            let backup = archive.appendingPathComponent(c.url.lastPathComponent)
+            try original.write(to: backup, options: .atomic)
+            guard try Data(contentsOf: backup) == original, try Data(contentsOf: c.url) == original else {
+                throw RPGError.message("Karakter hafızası yedeklenemedi; temiz başlangıç durduruldu.")
+            }
+            let profile = String(raw[..<header.lowerBound]) + Self.memoryHeader + "\n"
+            try profile.write(to: c.url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private func memories(_ character: CodexCharacter, campaign: String) -> [String] {
+        let tag = Self.tag(campaign)
+        var records = character.memory.filter { $0.hasPrefix("- " + tag + " ") }
+        let archive = memoryRoot.appendingPathComponent("EskiProfilArsivi", isDirectory: true)
+        let folders = (try? FileManager.default.contentsOfDirectory(at: archive, includingPropertiesForKeys: nil)) ?? []
+        for folder in folders.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            if let legacy = Self.parse(folder.appendingPathComponent(character.url.lastPathComponent)) {
+                records += legacy.memory.filter { $0.hasPrefix("- " + tag + " ") }
+            }
+        }
+        if let url = memoryURL(character, campaign: campaign), let raw = try? String(contentsOf: url, encoding: .utf8) {
+            records += raw.components(separatedBy: .newlines).filter { $0.hasPrefix("- " + tag + " ") }
+        }
+        var seen = Set<String>()
+        return records.filter { seen.insert($0).inserted }
+    }
+
+    func context(for names: [String], campaign: String, memoryLines: Int = 12, profileLimit: Int = 5000) -> String {
         let all = characters()
         var seen = Set<String>()
         var out: [String] = []
@@ -93,7 +138,7 @@ struct CodexCharacter {
             guard let c = match(n, in: all), seen.insert(c.name).inserted else { continue }
             var block = String(c.profile.prefix(profileLimit))
             let tag = Self.tag(campaign)
-            let mem = c.memory.filter { $0.contains(tag) }.map { $0.replacingOccurrences(of: tag + " ", with: "") }.suffix(memoryLines)
+            let mem = memories(c, campaign: campaign).map { $0.replacingOccurrences(of: tag + " ", with: "") }.suffix(memoryLines)
             block += mem.isEmpty ? "\nHAFIZA: (oyuncuyla ortak anı yok)" : "\nHAFIZA (bu karakterin kendi gördüğü/duyduğu):\n" + mem.joined(separator: "\n")
             out.append(block)
         }
@@ -118,11 +163,16 @@ struct CodexCharacter {
         var done = Set<String>()
         for n in names {
             guard let c = match(n, in: all), done.insert(c.name).inserted,
-                  var raw = try? String(contentsOf: c.url, encoding: .utf8) else { continue }
-            if !raw.contains(Self.memoryHeader) { raw += "\n\n\(Self.memoryHeader)\n" }
+                  let url = memoryURL(c, campaign: campaign) else { continue }
+            var raw = (try? String(contentsOf: url, encoding: .utf8)) ?? "# \(c.name)\n\(Self.memoryHeader)\n"
+            let entry = "- \(Self.tag(campaign)) \(String(clean.prefix(1200)))"
+            guard !raw.components(separatedBy: .newlines).contains(entry) else { continue }
             if !raw.hasSuffix("\n") { raw += "\n" }
-            raw += "- \(Self.tag(campaign)) \(String(clean.prefix(400)))\n"
-            try? raw.write(to: c.url, atomically: true, encoding: .utf8)
+            raw += entry + "\n"
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try raw.write(to: url, atomically: true, encoding: .utf8)
+            } catch { /* authoritative witness ledger remains in the verified campaign save */ }
         }
     }
 

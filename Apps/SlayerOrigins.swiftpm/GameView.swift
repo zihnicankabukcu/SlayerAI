@@ -894,9 +894,9 @@ struct GameView: View {
 
     private func flowPanel(_ s: RPGState) -> some View {
         panel("GM akışı", theme.accent2) {
-            Text("GM rutin akışı yönetir; önemli kararlar ve muharebe sana bırakılır.").font(.caption).foregroundStyle(OriginsTheme.dim)
+            Text("Konuşabilir veya yalnızca izleyebilirsin. NPC’ler kendi kararlarını alır; senin hareketlerini sen belirlersin.").font(.caption).foregroundStyle(OriginsTheme.dim)
             Picker("Konuşulan kişi", selection: $draft.extraPerson) {
-                Text("Kişi seç").tag("")
+                Text("Sahneye seslen").tag("")
                 ForEach(RPGLiving.talkTargets(s), id: \.name) { t in Text("\(t.name) · \(t.channel)").tag(t.name) }
             }
             editor("Sözlerin", $draft.extraMessage, height: 125)
@@ -907,12 +907,12 @@ struct GameView: View {
         VStack(spacing: 8) {
             Button { submitFlow("SPEAK") } label: { Text("KONUŞ ▸") }
                 .buttonStyle(PrimeButtonStyle(theme: theme))
-                .disabled(rpg.busy || draft.extraPerson.isEmpty || draft.extraMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(rpg.busy || draft.extraMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             HStack {
-                Button("Devam et") { submitFlow("CONTINUE") }
+                Button("Sahneyi izle") { submitFlow("CONTINUE") }
                     .disabled(rpg.busy || !draft.extraMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button(draft.extraMessage.isEmpty ? "Konuşmayı bitir" : "Son sözü gönder, bitir") { submitFlow("END") }
-                    .disabled(rpg.busy || (!draft.extraMessage.isEmpty && draft.extraPerson.isEmpty))
+                    .disabled(rpg.busy)
                 Button("Temizle") { draft = RPGDraft(); rpg.saveDraft(draft) }.disabled(rpg.busy)
             }
             .buttonStyle(TerminalButtonStyle(accent: theme.accent2))

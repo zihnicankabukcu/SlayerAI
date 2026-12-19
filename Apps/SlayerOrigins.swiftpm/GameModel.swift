@@ -144,6 +144,8 @@ struct RPGState: Codable {
     var physiology: RPGPhysiology? = nil
     var jobs: [RPGIndependentJob]? = nil
     var worldEvents: [RPGWorldEvent]? = nil
+    var sectors: [RPGSectorState]? = nil
+    var actors: [RPGActorState]? = nil
     var witnessMemory: [RPGWitnessMemory]? = nil
     var protections: [String:RPGProtection]? = nil
     var loadout: RPGLoadout? = nil
@@ -242,6 +244,9 @@ struct RPGEngine {
                     let t = day*1440+hour*60
                     if (t > state.minute || (opening && t == state.minute)) && t <= end && !state.dice.contains(where: { $0.threshold == nil && $0.minute == t && $0.subject.hasPrefix("WORLD DAY") }) {
                         roll("WORLD DAY \(day+1) \(hour):00",nil,t)
+                        let category=rolls.last?.value ?? 100
+                        roll("WORLD SECTOR",nil,t)
+                        if category<=55 {roll("WORLD LOSS",nil,t)}
                     }
                 }
             }
@@ -342,7 +347,7 @@ struct RPGEngine {
     func archiveSave() throws -> String {
         guard let folder, let saveURL else { throw RPGError.message("Klasör bağlı değil.") }
         let f=DateFormatter(); f.locale=Locale(identifier:"en_US_POSIX"); f.dateFormat="yyyyMMdd-HHmmss"
-        let name="DOOM RPG yedek \(f.string(from:Date())).txt"
+        let name="DOOM RPG yedek \(f.string(from:Date()))-\(UUID().uuidString.prefix(8)).txt"
         let target=folder.appendingPathComponent(name,isDirectory:false)
         var coordinationError:NSError?
         var result:Result<Void,Error>?
@@ -362,7 +367,15 @@ struct RPGEngine {
         var previous=master
         var index=2
         let marker=Data("\n\n--- ORIGINS CHECKPOINT V1 ---\n".utf8)
-        while let bytes=try optionalRead(folder.appendingPathComponent("SAVE\(index).txt")) {
+        // Legacy root checkpoint files remain untouched. New campaigns use a separate chain.
+        guard let id=UUID(uuidString:s.campaignID) else {throw RPGError.message("Kampanya kimliği geçersiz.")}
+        let legacy=folder.appendingPathComponent("SAVE2.txt")
+        let first=try optionalRead(legacy)
+        let legacyMatches=first.flatMap{bytes in bytes.range(of:marker).flatMap{range in String(data:bytes[range.upperBound...],encoding:.utf8)?.components(separatedBy:"\n").first}}?.contains("campaign=\(s.campaignID)") == true
+        let isolated=folder.appendingPathComponent("Kampanyalar",isDirectory:true).appendingPathComponent(id.uuidString,isDirectory:true)
+        let checkpointFolder=legacyMatches ? folder : isolated
+        try FileManager.default.createDirectory(at:checkpointFolder,withIntermediateDirectories:true)
+        while let bytes=try optionalRead(checkpointFolder.appendingPathComponent("SAVE\(index).txt")) {
             guard let end=bytes.range(of:marker), let line=String(data:bytes[end.upperBound...],encoding:.utf8)?.components(separatedBy:"\n").first,
                   line.contains("campaign=\(s.campaignID)"), bytes.suffix(previous.count)==previous,
                   line.contains("previousSHA=\(Self.hash(previous))") else {
@@ -378,10 +391,10 @@ struct RPGEngine {
         bytes.append(payload)
         bytes.append(Data("\n--- PREVIOUS EXACT BYTES ---\n".utf8))
         bytes.append(previous)
-        let url=folder.appendingPathComponent("SAVE\(index).txt")
+        let url=checkpointFolder.appendingPathComponent("SAVE\(index).txt")
         try bytes.write(to:url,options:.withoutOverwriting)
         guard try read(url)==bytes else {throw RPGError.message("Checkpoint doğrulaması başarısız.")}
-        return "SAVE\(index).txt"
+        return legacyMatches ? "SAVE\(index).txt" : "Kampanyalar/\(id.uuidString)/SAVE\(index).txt"
     }
     func write(_ s:RPGState) throws {
         guard let folder, let saveURL else { throw RPGError.message("Klasör bağlı değil.") }
@@ -557,6 +570,10 @@ struct ModelScene: Decodable {
             guard try disk.load() == nil else { reload();return }
             var s=RPGState(masterHash:RPGDisk.hash(disk.master)); s.skillXP=Dictionary(uniqueKeysWithValues:s.skills.keys.map{($0,0)})
             s.statBank=RPGStatBank.parse(disk.masterText)
+            try codex?.archiveLegacyMemory()
+            s.autonomousFlow=true
+            s.actors=RPGWorldLedger.seedActors(disk.masterText)
+            s.sectors=RPGWorldLedger.seedSectors()
             s.note("WORLD","CLEAN START; R-000 geri dönüş yasak. DIVINITAS kilitli; ekipman henüz bulunmadı.")
             try commit(s)
             await execute(RPGDraft(),opening:true)
@@ -661,7 +678,7 @@ struct ModelScene: Decodable {
             if !flow.isEmpty && (!draft.personal.isEmpty || !draft.parallel.isEmpty || !draft.free.isEmpty || !draft.customOperation.isEmpty || !draft.extraDialogues.isEmpty || draft.finishBlock) {throw RPGError.message("GM modu ile normal karar taslağı karıştı. CLEAR ile temizle; işlem yapılmadı.")}
             if !flow.isEmpty && !["SPEAK","CONTINUE","END"].contains(flow) {throw RPGError.message("Bilinmeyen diyalog komutu.")}
             let currentMessage=draft.extraMessage.trimmingCharacters(in:.whitespacesAndNewlines)
-            if !currentMessage.isEmpty && draft.extraPerson.isEmpty {throw RPGError.message("Mesajın alıcısını seç; metin korunuyor.")}
+            if !currentMessage.isEmpty && draft.extraPerson.isEmpty && flow.isEmpty {throw RPGError.message("Mesajın alıcısını seç; metin korunuyor.")}
             let gmText=draft.gm.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
             if !startScene && !s.combat && ["gm kontrol sende","gm yönet","gm kontrolü sende"].contains(gmText) && draft.personal.isEmpty && draft.parallel.isEmpty && draft.free.isEmpty && draft.extraDialogues.isEmpty && currentMessage.isEmpty && draft.customOperation.isEmpty && flow.isEmpty {
                 var clean=draft;clean.gm="";setFlow(true,draft:clean);return
@@ -687,14 +704,19 @@ struct ModelScene: Decodable {
             }
             for c in parallel { command += "\nPARALLEL REQUEST: \(c.title) / \(c.person) / \(c.minutes) dk / \(draft.dialogues[c.id.uuidString] ?? "")" }
             if !draft.customOperation.isEmpty {command += "\nCUSTOM PARALLEL: \(draft.customOperation)"}
-            if !draft.free.isEmpty && ordered.isEmpty {command += "\nFREE ACTION: \(draft.free)";duration += draft.freeMinutes}
+            if !draft.free.isEmpty && ordered.isEmpty {
+                let question=RPGCodex.norm(draft.free).trimmingCharacters(in:.whitespacesAndNewlines)
+                let briefQuestion=["neredeyim","ne oluyor","burası neresi","burasi neresi","hangi yil","kimsiniz","ne oldu"].contains{question.hasPrefix($0)} && question.count<140
+                command += briefQuestion ? "\nDIALOGUE: SAHNE [sesli]: \(draft.free)" : "\nFREE ACTION: \(draft.free)"
+                duration += briefQuestion ? 1 : draft.freeMinutes
+            }
             let contract=draft.contract.flatMap{id in s.contracts?.first{$0.id==id && $0.status=="ACCEPTED"}}
             if draft.contract != nil && contract == nil {throw RPGError.message("Sözleşme artık aktif değil.")}
             if let c=contract {command += "\nCONTRACT: \(c.employer) için \"\(c.title)\" görevini yürüt [\(c.code)]";duration += c.minutes}
             for d in draft.extraDialogues {command += "\nDIALOGUE: \(d.replacingOccurrences(of:"[AUTO]",with:""))"}
             if !currentMessage.isEmpty {
-                let ch=draft.extraChannel == "AUTO" ? RPGLiving.channel(for:draft.extraPerson,s) : draft.extraChannel
-                command += "\nDIALOGUE: \(draft.extraPerson) [\(ch)]: \(currentMessage)"
+                let ch=draft.extraPerson.isEmpty ? "sesli" : (draft.extraChannel == "AUTO" ? RPGLiving.channel(for:draft.extraPerson,s) : draft.extraChannel)
+                command += "\nDIALOGUE: \(draft.extraPerson.isEmpty ? "SAHNE" : draft.extraPerson) [\(ch)]: \(currentMessage)"
             }
             let counter=draft.counterContract.flatMap{id in s.contracts?.first{$0.id==id && $0.status=="OFFERED"}}
             if draft.counterContract != nil && counter == nil {throw RPGError.message("Teklif artık geçerli değil.")}
@@ -706,8 +728,8 @@ struct ModelScene: Decodable {
                 duration += 5
             }
             if !flow.isEmpty {
-                command += "\nGM FLOW: \(flow). Oyuncu adına söz yazma. END ise önce varsa yazılı son sözü eksiksiz işleyip NPC tepkisini anlat, sonra diyaloğu kapat; yeni soru döngüsü açma. CONTINUE ise oyuncu adına konuşmadan sahneyi sürdür."
-                duration = flow == "CONTINUE" ? 1 : 0
+                command += "\nGM FLOW: \(flow). Oyuncu adına söz yazma. END ise önce varsa yazılı son sözü eksiksiz işleyip NPC tepkisini anlat, sonra diyaloğu kapat; yeni soru döngüsü açma. CONTINUE ise oyuncu hiçbir kişisel eylem yapmaz; NPC kendi iradesiyle somut iş yapar, dünya bir dakika ilerler. SPEAK yalnızca verilen sözlerdir; NPC cevap verir ve kendi gündemini sürdürür."
+                duration = flow == "CONTINUE" || !currentMessage.isEmpty ? 1 : 0
             }
             if draft.finishBlock && queued.count<=1 && (draft.free.isEmpty || ordered.isEmpty) && !s.combat && !gmOnly {command += "\nBLOCK END: close the completed decision block, without inventing player actions."}
             if !draft.gm.isEmpty {command += "\nGM ONLY: \(draft.gm)"}
@@ -847,7 +869,7 @@ struct ModelScene: Decodable {
                     }
                 }
                 RPGWorldLedger.advance(&next,pending:pending)
-                for die in pending.dice where die.threshold==nil {next.note("WORLD","CHECK \(die.id): \(die.subject) / \(die.value) / \(RPGEngine.category(die.value))")}
+                for die in pending.dice where die.threshold==nil && die.subject.hasPrefix("WORLD DAY") {next.note("GM LOG","CHECK \(die.id): \(die.subject) / \(die.value) / \(RPGEngine.category(die.value))")}
                 for item in answer.items.prefix(20) {
                     let name=item.name.trimmingCharacters(in:.whitespacesAndNewlines)
                     guard !name.isEmpty,name.count<=100,absBound(item.delta,1000), (next.inventory[name] ?? 0)+item.delta>=0 else {throw RPGError.message("Envanter önerisi geçersiz: \(name)")}
@@ -885,7 +907,7 @@ struct ModelScene: Decodable {
                 next.choices=answer.choices.prefix(6).filter{!$0.title.isEmpty}.map(choice)
                 next.parallelChoices=answer.parallel.prefix(4).filter{next.knownNPCs.contains($0.person) && !$0.title.isEmpty}.map(choice)
                 next.scene=answer.narrative
-                if !answer.present.isEmpty {next.present=Array((codex?.canonical(answer.present) ?? answer.present).prefix(8))}
+                next.present=Array((codex?.canonical(answer.present) ?? answer.present).filter{validName($0)}.prefix(8))
                 if pending.opening {
                     next.location="R-001 | Mars | Prometheus Prime | Elara'nın fizikokimya laboratuvarı"
                     next.hostiles=[]
@@ -909,7 +931,9 @@ struct ModelScene: Decodable {
             }
             if !pending.opening && !pending.gmOnly && !answer.memory.isEmpty {
                 let witnesses=(s.present ?? []).filter{(next.present ?? []).contains($0)}
-                next.witnessMemory=(next.witnessMemory ?? [])+witnesses.map{RPGWitnessMemory(actor:$0,minute:next.minute,text:answer.memory)}
+                let dialogue=pending.command.components(separatedBy:.newlines).filter{$0.hasPrefix("DIALOGUE: SAHNE [sesli]:")}.joined(separator:"\n")
+                let record=dialogue.isEmpty ? answer.memory : answer.memory+" | "+dialogue
+                next.witnessMemory=(next.witnessMemory ?? [])+witnesses.map{RPGWitnessMemory(actor:$0,minute:next.minute,text:record)}
             }
             next.lastReceipt=RPGReceipt(command:pending.command,beforeMinute:s.minute,afterMinute:next.minute,beforeTurn:s.turn,afterTurn:next.turn,xpDelta:next.xp-s.xp,hpDelta:next.hp-s.hp,creditsDelta:next.credits-s.credits,locationChanged:next.location != s.location,newNotes:next.notes.count-s.notes.count)
             if !pending.opening && !pending.gmOnly {
@@ -950,6 +974,10 @@ struct ModelScene: Decodable {
                     }
                     next.requests=reqs
                 }
+            }
+            if !pending.gmOnly {
+                if next.actors == nil {next.actors=RPGWorldLedger.seedActors(disk.masterText)}
+                RPGWorldLedger.observeActors(&next)
             }
             RPGEconomy.refreshBoard(&next)
             next.pending=nil;next.draft=RPGDraft()
@@ -998,7 +1026,9 @@ struct ModelScene: Decodable {
     // MARK: Anlatı hattı — model yalnızca anlatır; kurallar, zar, saat ve kayıt koddadır.
     static let openingCast=["Elara Voss","VEGA","Red Queen"]
     private func openingAnswer()->ModelScene {
-        var a=ModelScene(narrative:codex?.section("Acilis.txt","AÇILIŞ SAHNESİ").nilIfEmpty ?? Self.seedSection("AÇILIŞ SAHNESİ"))
+        let original=codex?.section("Acilis.txt","AÇILIŞ SAHNESİ").nilIfEmpty ?? Self.seedSection("AÇILIŞ SAHNESİ")
+        let opening=original.replacingOccurrences(of:"Kadın cevap vermeni bekliyor.",with:"Kadın bir yandan seni gözlemlerken kendi güvenliğini ve laboratuvardaki durumu değerlendirmeye devam ediyor.")
+        var a=ModelScene(narrative:opening)
         a.present=Self.openingCast
         return a
     }
@@ -1028,15 +1058,17 @@ struct ModelScene: Decodable {
             let t=" "+RPGCodex.norm(p.command).map{$0.isLetter || $0.isNumber ? $0:" "}.reduce(into:""){$0.append($1)}+" "
             return ([c.name]+c.aliases).contains{a in let k=RPGCodex.norm(a);return k.count>=3 && t.contains(" "+k+" ")}
         }.map(\.name)
-        let cast=codex.canonical((s.present ?? Self.openingCast)+mentioned)
+        let cast=codex.canonical((s.present ?? Self.openingCast)+mentioned.filter{RPGLiving.reachable($0,s)})
         let terms=Set(RPGCodex.norm(p.command).split(whereSeparator:{!$0.isLetter}).filter{$0.count>3}.map(String.init))
         let related=(s.witnessMemory ?? []).filter{w in cast.contains(w.actor) && terms.contains(where:{RPGCodex.norm(w.text).contains($0)})}.suffix(8)
         let summaries=s.notes.filter{$0.category=="SUMMARY"}.suffix(4).map{"- "+$0.text}.joined(separator:"\n")
         let witnessContext=related.map{"\($0.actor) yalnız kendi tanıklığı: \($0.text)"}.joined(separator:"\n")
+        let actorContext=(s.actors ?? []).filter{cast.contains($0.name) && $0.state=="ACTIVE"}.map{"\($0.name): gündem \($0.agenda); sınır \($0.boundary); son durum \($0.activity)"}.joined(separator:"\n")
         let jobContext=((s.jobs ?? [])+(p.jobs ?? [])).map{"\($0.actor): \($0.title) / \($0.status) / hedef zaman \($0.due)"}.suffix(12).joined(separator:"\n")
         let inventory=s.inventory.isEmpty ? "yok" : s.inventory.sorted{$0.key<$1.key}.map{"\($0.key) ×\($0.value)"}.joined(separator:", ")
         let chronology=s.day<=3 ? codex.text("Acilis.txt",limit:1400).components(separatedBy:"## AÇILIŞ SAHNESİ").first ?? "" : ""
-        let dice=p.dice.filter{$0.threshold == nil}.map(Self.diceText).joined(separator:"\n")
+        // Offscreen categories are not player-local encounter commands; reveal only verified evidence.
+        let dice=""
         let outcome=RPGRules.outcome(state:s,pending:p)
         let contract=p.contractID.flatMap{id in s.contracts?.first{$0.id==id}}
         var contractBrief=""
@@ -1069,6 +1101,7 @@ struct ModelScene: Decodable {
         \(chronology.isEmpty ? "" : "\n"+chronology+"\n")
         SAHNEDEKİ KARAKTERLER:
         \(codex.context(for:cast,campaign:s.campaignID).nilIfEmpty ?? cast.joined(separator:", "))
+        \(actorContext)
 
         DURUM: Gün \(s.day), saat \(RPGState.time(s.minute)), \(s.location). Oyuncu HP \(s.hp)/\(s.maxHP)\(s.combat ? ", ÇATIŞMA SÜRÜYOR":""). Envanter: \(inventory). Görünen düşmanlar: \(s.hostiles.isEmpty ? "yok":s.hostiles.joined(separator:", ")).
         \(summaries.isEmpty ? "" : "SON OLAYLAR:\n"+summaries)
@@ -1094,12 +1127,15 @@ struct ModelScene: Decodable {
 
         GÖREV: Bu eylemin sonucunu anlatan YENİ sahneyi yaz: normalde 2–5 paragraf; kısa rutinler bir paragraf. Korku ve gerilim güçlü, sonuçları somut tut; tekrarlanan kapı, terminal, tarama, izin ve boş diyalog döngüsü YASAK. Oyuncu laboratuvardan çıkmayı seçtiyse ve motor başarısızlık veya mevcut çatışma belirtmediyse koridora gerçekten geç, YER alanını güncelle; yeni keyfi engel yaratma. Güvenli rutinleri tek sahnede tamamla. Önemli korku, savaş ve duygusal sahneye yeterli alan ver. Her zaman ilerlemeye yarayan net, somut seçenek sun.
         ÜSLUP: Akıcı, doğal, edebi bir Türkçe kullan; iyi bir Türk korku romanı gibi oku. Kısa ve uzun cümleleri karıştır; art arda kopuk, kesik kısa cümlelerden ve çeviri kokan kalıplardan kaçın. Duyuları kullan (koku, ses, ışık, sıcaklık, doku) ama abartma. Önce oyuncunun eyleminin doğrudan sonucunu göster, sonra sahneyi ilerlet.
-        KARAKTERLER: Sahnede aynı anda en fazla iki karakter gerçekten konuşsun; diğerleri susar ya da tek kısa tepki verir. Her karakter kendi sesiyle konuşsun, mantıklı ve tutarlı cümleler kursun. Yer adlarını kişi adlarıyla karıştırma (Prometheus Prime bir şehir/kolonidir, kimsenin adı değildir).
+        BAĞIMSIZ AÇILIŞ VE NPC İRADESİ: Oyuncu aniden yabancı bir dünyaya düşmüş sivil bir bilim insanıdır, komutan değildir. Fiziksel eylem emri vermek zorunda değildir. Elara kendi güvenliğini, işini ve hayatta kalmayı düşünür; diğer AI ve NPC'ler kendi bilgi sınırlarıyla konuşur, birbirlerine soru sorar, erişebildikleri cihazlarla araştırma/uyarı yapar, kendi planlarını uygular. NPC'nin her küçük eylemi için oyuncu izni isteme. Oyuncu sadece konuştuğunda veya izlediğinde de en az bir gerçek yeni bilgi ya da NPC'nin somut bağımsız eylemi gerçekleşebilir; sırf gerilim için yeni kapı/yaratık/engel yaratma. Güvenli doğal ilerleme mümkündür; kişisel hareket, söz, rıza veya riskli seçim oyuncu adına ASLA yazılmaz. Gerçek önemli teklif/soru veya oyuncunun kişisel kararı gerektiren tehlikede dur. NPC'lerin birbirleriyle konuşması için oyuncu aracı değildir.
+        KARAKTERLER: Yalnız gerçekten ilgili kişiler konuşsun; konuşmacı sayısını yapay olarak kısıtlama. Her karakter kendi sesiyle konuşsun, mantıklı ve tutarlı cümleler kursun. Yer adlarını kişi adlarıyla karıştırma (Prometheus Prime bir şehir/kolonidir, kimsenin adı değildir).
         Oyuncuya "sen" diye hitap et ("oyuncu" kelimesini kullanma). Oyuncunun ağzından söz, düşünce veya duygu yazma; yalnızca NPC'ler konuşur. Aynı bilgiyi tekrar etme. Önemli bir soru, teklif veya tehlike anında dur.
         KESİN KURALLAR: Sadece sahnenin kendisini yaz. Oyuncuya oyun dışı soru sorma ("ne yapacaksın?" yok). Markdown kullanma: ** yok, --- yok, başlık yok. Konuşma satırı biçimi tam olarak: ELARA: "söz". Bilmediğin dünya bilgisini (tarih, yıl, olay) uydurma; belirsiz bırak.
         SAHNEDEN SONRA şu iki bloğu aynen bu biçimde ekle (oyun motoru okur, oyuncu görmez):
         ### DURUM
         YER: <oyuncu bu sahnede başka bir yere geçtiyse yeni yer, geçmediyse boş>
+        SAHNEDE: <fiziksel olarak burada olan karakterler ve yerel cihaz üzerinden gerçekten erişilen AI; uzaktaki konuşmacıları ekleme; değişmediyse boş>
+        KARAR: <oyuncunun gerçekten önemli kişisel kararına gerek varsa EVET, diğer durumda HAYIR>
         DÜŞMAN: <şu an görünen düşman yaratıklar, virgülle; yoksa boş>
         EŞYA: <oyuncunun bu sahnede eline gerçekten geçen ya da kaybettiği eşya, örn. +Fener, -Anahtar kart; yoksa boş>
         ÖZET: <bu sahnede ne olduğunu ve kimin neyi öğrendiğini anlatan tek kısa cümle>
@@ -1108,7 +1144,7 @@ struct ModelScene: Decodable {
         BULGU: <yukarıda numaralı VEGA araştırması varsa her biri için ayrı satır: numara | bulgunun tek cümlelik özeti; yoksa boş>
         ### SEÇENEKLER
         - eylem | dakika | risk | kişi
-        3–5 seçenek yaz. Risk: YOK, DÜŞÜK, ORTA, YÜKSEK, KRİTİK. Kişi yoksa boş bırak. Seçenekler bu ana özel ve somut olsun; "çevreyi incele", "bekle" gibi genel kalıplar yok; en az biri cesur/riskli, en az biri bir karakterle konuşmak. Seçenekler oyuncunun bilmediği bilgiyi varsaymasın ve oyuncunun adını, mesleğini ya da geçmişini söyletmesin.
+        3–5 seçenek yaz. Risk: YOK, DÜŞÜK, ORTA, YÜKSEK, KRİTİK. Kişi yoksa boş bırak. Seçenekler bu ana özel ve somut olsun; "çevreyi incele", "bekle" gibi genel kalıplar yok; riskli seçenek zorunlu değil; gerçek tehlikeyi düşük gösterme. Konuşma veya sadece izleme seçeneği de geçerlidir. Seçenekler oyuncunun bilmediği bilgiyi varsaymasın ve oyuncunun adını, mesleğini ya da geçmişini söyletmesin.
         """,introduced)
         liveScene=""
         status="Sahne yazılıyor…"
@@ -1130,14 +1166,15 @@ struct ModelScene: Decodable {
             guard let colon=line.firstIndex(of:":") else { return nil }
             return RPGCodex.norm(String(line[..<colon]))
         }
-        let present=others.filter{c in ([c.name]+c.aliases).contains{a in let k=RPGCodex.norm(a);return k.count>=3 && speakerLines.contains(k)}}.map(\.name)
-        scene.present=present.isEmpty ? cast : codex.canonical(present)
-        scene.knownNPCs=scene.present
+        let speakers=others.filter{c in ([c.name]+c.aliases).contains{a in let k=RPGCodex.norm(a);return k.count>=3 && speakerLines.contains(k)}}.map(\.name)
+        let previous=s.present ?? Self.openingCast
+        let physical=(footer["SAHNEDE"] ?? "").components(separatedBy:",").map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{!$0.isEmpty}
+        let verified=codex.canonical(physical).filter{previous.contains($0) || speakers.contains($0)}
+        scene.present=physical.isEmpty ? previous : verified
+        scene.knownNPCs=codex.canonical(scene.present + speakers.filter{RPGLiving.reachable($0,s)})
         if let y=footer["YER"], y.count>=3 {scene.location=y}
-        if !s.combat && outcome.success && s.day == 1 && RPGCodex.norm(s.location).contains("laboratuvar") && !RPGCodex.norm(s.location).contains("koridor") &&
-            RPGCodex.norm(p.command).contains("laboratuvardan cik ve koridora ilerle") {
-            scene.location="R-001 | Mars | Prometheus Prime | Laboratuvar servis koridoru"
-        }
+        // Watching or speaking never authorizes the narrator to move the player.
+        if p.command.contains("GM FLOW:") && !s.combat { scene.location="" }
         var hostiles=(footer["DÜŞMAN"] ?? "").components(separatedBy:",").map{$0.trimmingCharacters(in:.whitespaces)}.filter{$0.count>=2 && !["yok","-"].contains($0.lowercased())}
         if p.combatAction != nil {
             let primary=p.combatAction?.components(separatedBy:"|").first ?? ""
@@ -1174,12 +1211,9 @@ struct ModelScene: Decodable {
         }
         // Sahneyi yazan model seçenekleri de yazdıysa onlar kullanılır (sahneye en uygun olanlar).
         scene.choices=narratorChoices.isEmpty ? Self.fallbackChoices(scene.present) : narratorChoices
-        if !scene.combatActive && RPGCodex.norm(scene.location.isEmpty ? s.location : scene.location).contains("laboratuvar") && !RPGCodex.norm(scene.location.isEmpty ? s.location : scene.location).contains("koridor") && s.day == 1 {
-            if !scene.choices.contains(where:{ RPGCodex.norm($0.title).contains("koridor") }) {
-                scene.choices.insert(ModelChoice(title:"Laboratuvardan çık ve koridora ilerle",minutes:5,risk:"DÜŞÜK",person:""),at:0)
-            }
+        if footer["KARAR"]?.uppercased() == "EVET" && !p.opening {
+            scene.notes.append(ModelNote(category:"DECISION REQUIRED",text:"Önemli kişisel karar için akış durdu."))
         }
-        if scene.present.isEmpty {scene.present=cast}
         return scene
     }
     /// Oyuncu kendini tanıtmadıysa adını modelden tamamen gizler; model bilmediği adı sızdıramaz.
