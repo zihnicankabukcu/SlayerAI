@@ -243,6 +243,51 @@ enum NarrativeText {
         return out.joined(separator: "\n").replacingOccurrences(of: "\n\n\n", with: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Anlatıcının çıktısını sahne ve "### SEÇENEKLER" bloğu olarak ayırır.
+    nonisolated static func split(_ text: String) -> (scene: String, choices: String) {
+        let markers = ["### SEÇENEKLER", "###SEÇENEKLER", "### SECENEKLER", "SEÇENEKLER:"]
+        for m in markers {
+            if let r = text.range(of: m, options: .caseInsensitive) {
+                return (String(text[..<r.lowerBound]), String(text[r.upperBound...]))
+            }
+        }
+        // Akış sırasında işaretin yarım hali görünmesin.
+        if let r = text.range(of: "###", options: .backwards), text.distance(from: r.lowerBound, to: text.endIndex) < 20 {
+            return (String(text[..<r.lowerBound]), "")
+        }
+        return (text, "")
+    }
+
+    /// "- eylem | dakika | risk | kişi" satırlarını seçeneklere çevirir.
+    nonisolated static func parseChoices(_ block: String) -> [ModelChoice] {
+        let risks = ["YOK", "DÜŞÜK", "ORTA", "YÜKSEK", "KRİTİK"]
+        var out: [ModelChoice] = []
+        for raw in block.components(separatedBy: .newlines) {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            while let f = line.first, "-*•0123456789.)".contains(f) { line.removeFirst() }
+            line = line.replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            let f = line.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard let title = f.first, title.count >= 3 else { continue }
+            let minutes = f.count > 1 ? Int(f[1].filter(\.isNumber)) ?? 5 : 5
+            var risk = f.count > 2 ? f[2].uppercased(with: Locale(identifier: "tr_TR")) : "DÜŞÜK"
+            if !risks.contains(risk) { risk = risks.first { risk.contains($0) } ?? "ORTA" }
+            let person = f.count > 3 ? f[3] : ""
+            out.append(ModelChoice(title: String(title.prefix(180)), minutes: min(720, max(0, minutes)), risk: risk, person: person))
+            if out.count == 6 { break }
+        }
+        return out
+    }
+
+    /// Metin cümle ortasında bittiyse son tam cümleye kadar kırpar.
+    nonisolated static func trimToSentence(_ text: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = t.last, !".!?…\"”»)".contains(last) else { return t }
+        guard let idx = t.lastIndex(where: { ".!?…\"”»".contains($0) }) else { return t }
+        let cut = String(t[...idx])
+        return cut.count > t.count / 2 ? cut : t
+    }
+
     /// Metinde kaç cümle birebir tekrarlanmış (döngü dedektörü).
     nonisolated static func repeats(_ text: String) -> Int {
         var seen = Set<String>(); var count = 0
