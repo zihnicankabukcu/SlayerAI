@@ -49,7 +49,11 @@ enum RPGCombatBalance {
         }
         let idx = mode == "INTENSIVE" ? 1 : mode.hasPrefix("ULTRA") ? 2 : 0
         let skill = state.skills[melee ? "Yakın Muharebe" : "Ateşli Silahlar"] ?? 6
-        let d = max(1, Int((Double(damage[idx]) * (1 + 0.015 * Double(skill - 6) + 0.005 * Double(state.level - 2))).rounded(.toNearestOrAwayFromZero)))
+        let skillFactor: Double = 0.015 * Double(skill - 6)
+        let levelFactor: Double = 0.005 * Double(state.level - 2)
+        let multiplier: Double = 1.0 + skillFactor + levelFactor
+        let rawDamage: Double = Double(damage[idx]) * multiplier
+        let d: Int = max(1, Int(rawDamage.rounded(.toNearestOrAwayFromZero)))
         let en = state.energy ?? 100
         let modifier = en <= 20 ? 8 : en <= 40 ? 3 : 0
         return RPGAttackPlan(damage: d, threshold: RPGRules.effectiveThreshold(base: threshold, skill: skill, level: state.level, modifier: modifier), energy: energy[idx], mode: ["NORMAL","INTENSIVE","ULTRA"][idx])
