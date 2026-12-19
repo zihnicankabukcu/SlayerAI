@@ -747,18 +747,21 @@ struct ModelScene: Decodable {
                     attack = RPGCombatBalance.plan(draft.equipment, mode:draft.intensity, state:s)
                     if draft.intensity == "AUTO" {
                         let protection=RPGCombatBalance.protection(draft.target,state:s)
-                        let hp=protection.hp+protection.sp+protection.ap
+                        let hp=protection.hp
                         let plans = ["NORMAL","INTENSIVE","ULTRA"].map { RPGCombatBalance.plan(draft.equipment, mode:$0, state:s) }.filter { plan in
                             let loaded=resources.loadout.magazines[plan.weaponID ?? "",default:0]
-                            return plan.energy <= (s.energy ?? 100) && (plan.cost ?? 0)<=loaded
+                            let stock=plan.weaponID=="GR01" ? resources.inventory[draft.equipment,default:0] : loaded
+                            return plan.energy <= (s.energy ?? 100) && (plan.cost ?? 0)<=stock
                         }
-                        attack = plans.first(where: { $0.damage >= hp }) ?? plans.last
+                        attack = plans.first(where: { plan in var trial=protection;trial.hit(plan.damage);return trial.hp==0 && hp>0 }) ?? plans.last
                     }
                     guard let selected = attack, selected.energy <= (s.energy ?? 100) else { throw RPGError.message("Bu saldırı için EN yetersiz.") }
                     let maxStrikes=RPGCombatBalance.capacity(s,skill:selected.skillName ?? "Ateşli Silahlar")
                     strikes=max(1,draft.attackCount ?? 1)
-                    guard strikes<=maxStrikes, selected.energy*strikes <= (s.energy ?? 100) else {throw RPGError.message("MULTI kapasite/EN yetersiz. Azami: \(maxStrikes).")}
-                    guard (selected.cost ?? 0)*strikes <= resources.loadout.magazines[selected.weaponID ?? "",default:0] else {throw RPGError.message("Kaynak yetersiz. RELOAD seç veya daha düşük yoğunluk kullan.")}
+                    let retreatCost=draft.primary=="FIRING RETREAT" ? 3:0
+                    guard strikes<=maxStrikes, selected.energy*strikes+retreatCost <= (s.energy ?? 100) else {throw RPGError.message("MULTI kapasite/EN yetersiz. Azami: \(maxStrikes).")}
+                    let stock=selected.weaponID=="GR01" ? resources.inventory[draft.equipment,default:0] : resources.loadout.magazines[selected.weaponID ?? "",default:0]
+                    guard (selected.cost ?? 0)*strikes <= stock else {throw RPGError.message("Kaynak yetersiz. RELOAD seç veya daha düşük yoğunluk kullan.")}
                     threshold = selected.threshold
                 } else if draft.primary == "DEFEND" { threshold = 35 }
                 else if draft.primary == "RETREAT" { threshold = 45; guard (s.energy ?? 100) >= 3 else { throw RPGError.message("Geri çekilmek için EN yetersiz.") } }
@@ -774,9 +777,11 @@ struct ModelScene: Decodable {
                 // Roll each hostile independently, before narrative. Insert before world ticks, then renumber.
                 let world = dice.filter { $0.threshold == nil }
                 dice.removeAll { $0.threshold == nil }
+                if attack != nil, !dice.isEmpty {dice[0].subject="PLAYER: "+draft.target+" / "+(attack?.weaponID ?? draft.equipment)+" / "+(attack?.mode ?? draft.intensity)}
                 if attack != nil && strikes>1 {
                     for _ in 1..<strikes {dice.append(RPGDie(id:0,subject:"MULTI",threshold:threshold,value:Int.random(in:1...100,using:&rng),minute:s.minute))}
                 }
+                if draft.primary=="FIRING RETREAT" {dice.append(RPGDie(id:0,subject:"RETREAT",threshold:45,value:Int.random(in:1...100,using:&rng),minute:s.minute))}
                 for name in RPGEngine.visibleHostiles(s) {
                     let enemy=s.statBank?.enemy(name)
                     for _ in 0..<(enemy?.capacity ?? 1) {

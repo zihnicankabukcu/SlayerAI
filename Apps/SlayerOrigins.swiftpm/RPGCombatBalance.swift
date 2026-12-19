@@ -24,7 +24,7 @@ enum RPGCombatBalance {
         let phy=["Kuvvet","Dayanıklılık","Çeviklik","Vücut Kontrolü"].map{Double(state.skills[$0] ?? 0)}.reduce(0,+)/4
         let index=0.50*c+0.30*s+0.20*phy
         let count=1+[35.0,60,80,95].filter{index >= $0}.count
-        return max(1,count-((state.energy ?? 100)<=20 ? 1:0))
+        return max(0,count-((state.energy ?? 100)<=20 ? 1:0))
     }
     static func health(_ name: String) -> Int {
         let n = RPGCodex.norm(name)

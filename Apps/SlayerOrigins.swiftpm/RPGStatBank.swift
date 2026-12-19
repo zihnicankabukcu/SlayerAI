@@ -107,7 +107,7 @@ enum RPGArmory {
         case "WP01":return ("AM-WP01",12,["tabanca muhimmati"])
         case "W01":return ("AM-W01",24,["tufek muhimmati","taarruz muhimmati"])
         case "W02","W05":return ("AM-W02-W05",8,["pompali muhimmati","shotgun muhimmati"])
-        case "W03":return ("AM-W03",30,["plazma kaynagi","plazma muhimmati"])
+        case "W03":return ("AM-W03",60,["plazma kaynagi","plazma muhimmati"])
         case "W04":return ("CELL-W04",100,["testere hucresi"])
         case "W06":return ("AM-W06",4,["launcher kaynagi"])
         default:return nil

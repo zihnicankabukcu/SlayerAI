@@ -100,11 +100,12 @@ enum RPGRules {
             var resources=p.resources ?? RPGResources(loadout:s.loadout ?? RPGLoadout(),inventory:s.inventory)
             var protection=RPGCombatBalance.protection(target,state:s)
             if ["ATTACK","FIRING RETREAT"].contains(primary), let attack=p.attack, !target.isEmpty {
-                let attacks=p.dice.filter{$0.threshold != nil && !$0.subject.hasPrefix("ENEMY: ")}
+                let attacks=p.dice.filter{$0.threshold != nil && !$0.subject.hasPrefix("ENEMY: ") && $0.subject != "RETREAT"}
                 for die in attacks where protection.hp>0 {
                     o.energyCost += attack.energy
                     if let id=attack.weaponID, let cost=attack.cost, cost>0 {
-                        resources.loadout.magazines[id,default:0]=max(0,resources.loadout.magazines[id,default:0]-cost)
+                        if id=="GR01" { for _ in 0..<cost {RPGPhysiology.consume(s.draft.equipment,inventory:&resources.inventory)} }
+                        else {resources.loadout.magazines[id,default:0]=max(0,resources.loadout.magazines[id,default:0]-cost)}
                     }
                     if die.result=="SUCCESS" || die.result=="CRITICAL SUCCESS" {
                         let damage=die.result=="CRITICAL SUCCESS" ? Int((Double(attack.damage)*1.5).rounded(.toNearestOrAwayFromZero)) : attack.damage
@@ -116,6 +117,11 @@ enum RPGRules {
                 if protection.hp==0 {o.killed=target;o.kills=1;o.xp=s.statBank?.enemy(target)?.xp ?? RPGCombatBalance.reward(target)}
             }
             if primary=="RETREAT" {o.energyCost=3}
+            if primary=="FIRING RETREAT" {
+                o.energyCost+=3
+                let retreat=p.dice.first{$0.subject=="RETREAT"}
+                o.success=retreat?.result=="SUCCESS" || retreat?.result=="CRITICAL SUCCESS"
+            }
             if primary=="DEFEND" {o.energyCost = -(o.success ? (o.critical ? 5:3):1)}
             var player=RPGProtection(hp:s.hp,ap:resources.loadout.ap,sp:resources.loadout.sp,resistance:0,absorption:resources.loadout.absorption)
             if !(["RETREAT","FIRING RETREAT"].contains(primary) && o.success) {
