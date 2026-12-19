@@ -243,19 +243,40 @@ enum NarrativeText {
         return out.joined(separator: "\n").replacingOccurrences(of: "\n\n\n", with: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Anlatıcının çıktısını sahne ve "### SEÇENEKLER" bloğu olarak ayırır.
-    nonisolated static func split(_ text: String) -> (scene: String, choices: String) {
-        let markers = ["### SEÇENEKLER", "###SEÇENEKLER", "### SECENEKLER", "SEÇENEKLER:"]
-        for m in markers {
-            if let r = text.range(of: m, options: .caseInsensitive) {
-                return (String(text[..<r.lowerBound]), String(text[r.upperBound...]))
-            }
+    /// Anlatıcının çıktısını sahne, "### DURUM" ve "### SEÇENEKLER" olarak ayırır.
+    nonisolated static func split(_ text: String) -> (scene: String, choices: String, status: String) {
+        let statusMarks = ["### DURUM", "###DURUM"]
+        let choiceMarks = ["### SEÇENEKLER", "###SEÇENEKLER", "### SECENEKLER", "SEÇENEKLER:"]
+        let sr = statusMarks.compactMap { text.range(of: $0, options: .caseInsensitive) }.first
+        let cr = choiceMarks.compactMap { text.range(of: $0, options: .caseInsensitive) }.first
+        if sr != nil || cr != nil {
+            let end = [sr?.lowerBound, cr?.lowerBound].compactMap { $0 }.min()!
+            var status = "", choices = ""
+            if let sr { status = String(text[sr.upperBound..<((cr.map { $0.lowerBound > sr.upperBound ? $0.lowerBound : text.endIndex }) ?? text.endIndex)]) }
+            if let cr { choices = String(text[cr.upperBound..<((sr.map { $0.lowerBound > cr.upperBound ? $0.lowerBound : text.endIndex }) ?? text.endIndex)]) }
+            return (String(text[..<end]), choices, status)
         }
         // Akış sırasında işaretin yarım hali görünmesin.
         if let r = text.range(of: "###", options: .backwards), text.distance(from: r.lowerBound, to: text.endIndex) < 20 {
-            return (String(text[..<r.lowerBound]), "")
+            return (String(text[..<r.lowerBound]), "", "")
         }
-        return (text, "")
+        return (text, "", "")
+    }
+
+    /// "ANAHTAR: değer" satırlarını okur (YER, DÜŞMAN, EŞYA).
+    nonisolated static func status(_ block: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for line in block.components(separatedBy: .newlines) {
+            guard let i = line.firstIndex(of: ":") else { continue }
+            var key = line[..<i].trimmingCharacters(in: .whitespaces).uppercased(with: Locale(identifier: "tr_TR"))
+            key = key.replacingOccurrences(of: "-", with: "").trimmingCharacters(in: .whitespaces)
+            if key == "DUSMAN" { key = "DÜŞMAN" }
+            if key == "ESYA" { key = "EŞYA" }
+            var v = line[line.index(after: i)...].trimmingCharacters(in: .whitespaces)
+            if v.hasPrefix("<") || ["yok", "-", "boş", "bos"].contains(v.lowercased()) { v = "" }
+            out[key] = v
+        }
+        return out
     }
 
     /// "- eylem | dakika | risk | kişi" satırlarını seçeneklere çevirir.
