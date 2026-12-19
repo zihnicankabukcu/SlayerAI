@@ -16,6 +16,7 @@ struct RPGContract: Codable, Identifiable, Equatable {
     var offeredDay: Int
     var expiresDay: Int
     var negotiated = false
+    var progress: Int? = nil     // 0…100, görev ilerleyişi
 
     var code: String { String(format: "C%02d", tier) }
     var risk: String { ["YOK", "DÜŞÜK", "ORTA", "YÜKSEK", "KRİTİK", "KRİTİK"][min(5, max(0, tier))] }
@@ -172,34 +173,10 @@ enum RPGEconomy {
         return "\(item.name) satıldı · +\(p) CR"
     }
 
-    // MARK: Görev panosu
-    static let boardTemplates: [[(String, String)]] = [
-        [("S01 Analitik Kimya", "Numune analiz vardiyası"), ("S11 Hidroponik", "Besin çözeltisi ölçüm ve kayıt"), ("S17 Kütüphane", "Hasarlı veri arşivinin tasnifi"), ("Yerleşke yönetimi", "Su arıtma ünitesi kimyasal kontrolü")],
-        [("S12 Lojistik", "Depo envanter sayımı ve hasar raporu"), ("S15 Yaşam Destek", "Hava filtresi değişim ekibine eşlik"), ("S10 Sivil", "Kayıp kişi listesinin terminalden derlenmesi"), ("S20 Su", "Pompa istasyonu basınç ölçümü")],
-        [("S09 Metro", "Kapalı istasyondan erzak kasası taşıma"), ("S06 Hastane", "İlaç deposuna eşlikli giriş"), ("S03 Reaktör", "Sensör ağının arızalı düğümlerini bulma"), ("S23 Bakım", "Hasarlı araçtan parça sökme")],
-        [("S07 Askerî", "Düşmüş devriyenin kimlik ve ekipmanını geri getirme"), ("S09 Metro", "Tünelde kaybolan bakım ekibini arama"), ("S16 Gizli Araştırma", "Mühürlü laboratuvardan numune kurtarma")],
-        [("S02 Egzotik Enerji", "Kararsız anomali ölçümünü yerinde alma"), ("S03 Reaktör", "Kritik veri çekirdeğini reaktör katından çıkarma")],
-    ]
-    /// Her gün 07:00 sonrası panoyu yeniler; süresi geçenleri kapatır. Kalıcı ve tekrar üretilmez.
+    // MARK: Teklif süreleri (pano yok: iş yalnızca tanışılan/ulaşılabilen kişilerden gelir)
     static func refreshBoard(_ s: inout RPGState) {
         var list = s.contracts ?? []
-        for i in list.indices where list[i].status == "OFFERED" && list[i].expiresDay < s.day { list[i].status = "EXPIRED" }
-        if s.boardDay != s.day {
-            s.boardDay = s.day
-            let count = 2 + Int(unit(s.campaignID, s.day, "count") * 3)  // 2–4
-            for k in 0..<count {
-                let u = unit(s.campaignID, s.day, k, "tier")
-                let tier = u < 0.25 ? 0 : u < 0.55 ? 1 : u < 0.82 ? 2 : u < 0.95 ? 3 : 4
-                let pool = boardTemplates[tier]
-                let (employer, title) = pool[Int(unit(s.campaignID, s.day, k, "pick") * Double(pool.count)) % pool.count]
-                if list.contains(where: { $0.title == title && $0.status == "OFFERED" }) { continue }
-                let scope = unit(s.campaignID, s.day, k, "scope") < 0.3 ? 1.10 + 0.15 * unit(s.campaignID, s.day, k, "sv") : 1.0
-                let urgency = unit(s.campaignID, s.day, k, "urg") < 0.25 ? 1.10 + 0.10 * unit(s.campaignID, s.day, k, "uv") : 1.0
-                list.append(RPGContract(employer: employer, title: title, tier: tier, scope: scope, urgency: urgency,
-                                        reward: reward(tier: tier, scope: scope, urgency: urgency), status: "OFFERED",
-                                        source: "BOARD", offeredDay: s.day, expiresDay: s.day + 2))
-            }
-        }
+        for i in list.indices where list[i].status == "OFFERED" && (list[i].expiresDay < s.day || list[i].source == "BOARD") { list[i].status = "EXPIRED" }
         s.contracts = Array(list.suffix(60))
     }
 
@@ -230,22 +207,4 @@ enum RPGEconomy {
         return was == "ACCEPTED" ? "Sözleşmeden çekildin." : "Teklif reddedildi."
     }
 
-    /// Pazarlık: İletişim/Diplomasi'nin yükseği ile ORTA eşikli d100. Bir teklif için bir kez.
-    static func negotiate(_ id: UUID, _ s: inout RPGState) throws -> String {
-        guard var list = s.contracts, let i = list.firstIndex(where: { $0.id == id && $0.status == "OFFERED" }) else { throw RPGError.message("Teklif bulunamadı.") }
-        guard !list[i].negotiated else { throw RPGError.message("Bu teklif için zaten pazarlık yapıldı.") }
-        let skill = (s.skills["İletişim"] ?? 0) >= (s.skills["Diplomasi"] ?? 0) ? "İletişim" : "Diplomasi"
-        let threshold = RPGRules.threshold(risk: "ORTA", skill: skill, state: s)
-        let die = RPGDie(id: s.dice.count + 1, subject: "Pazarlık (\(skill)) · \(list[i].title)", threshold: threshold, value: Int.random(in: 1...100), minute: s.minute)
-        s.dice.append(die)
-        s.skillXP[skill, default: 0] += 1
-        let old = list[i].reward
-        let factor: Double = ["CRITICAL SUCCESS": 1.20, "SUCCESS": 1.10, "CRITICAL FAILURE": 0.90][die.result] ?? 1.0
-        list[i].reward = Int((Double(old) * factor).rounded(.toNearestOrAwayFromZero))
-        list[i].negotiated = true
-        s.contracts = list
-        let label = ["CRITICAL SUCCESS": "kritik başarı", "SUCCESS": "başarı", "FAILURE": "başarısız", "CRITICAL FAILURE": "kritik başarısızlık"][die.result] ?? die.result
-        s.note("ECONOMY", "Pazarlık \(label) · \(list[i].title) · \(old) → \(list[i].reward) CR")
-        return "Pazarlık \(label): \(old) → \(list[i].reward) CR"
-    }
 }
