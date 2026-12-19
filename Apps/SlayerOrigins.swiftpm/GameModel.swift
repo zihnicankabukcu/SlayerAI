@@ -30,6 +30,8 @@ struct RPGDie: Codable, Identifiable {
     var threshold: Int? // nil = category roll, not success check
     var value: Int
     var minute: Int
+    var targetActor: String? = nil
+    var targetRoll: Int? = nil
     var result: String {
         guard let threshold else { return "WORLD CATEGORY" }
         if value <= 5 { return "CRITICAL FAILURE" }
@@ -804,10 +806,17 @@ struct ModelScene: Decodable {
                     for _ in 1..<strikes {dice.append(RPGDie(id:0,subject:"MULTI",threshold:threshold,value:Int.random(in:1...100,using:&rng),minute:s.minute))}
                 }
                 if draft.primary=="FIRING RETREAT" {dice.append(RPGDie(id:0,subject:"RETREAT",threshold:45,value:Int.random(in:1...100,using:&rng),minute:s.minute))}
+                let nearby=(s.actors ?? []).filter{a in
+                    a.state=="ACTIVE" && (a.hp ?? 0)>0 && (s.present ?? []).contains(a.name) && a.location==s.location
+                }.map(\.id).sorted()
                 for name in RPGEngine.visibleHostiles(s) {
                     let enemy=s.statBank?.enemy(name)
                     for _ in 0..<(enemy?.capacity ?? 1) {
-                        dice.append(RPGDie(id:0,subject:"ENEMY: "+name,threshold:min(95,(enemy?.threshold ?? 65)+(defence ? 20:0)),value:Int.random(in:1...100,using:&rng),minute:s.minute))
+                        let targetRoll=Int.random(in:1...100,using:&rng)
+                        let targetIndex=(targetRoll-1) % (nearby.count+1)
+                        let targetActor=targetIndex==0 ? nil : nearby[targetIndex-1]
+                        let modifier=targetActor == nil ? (defence ? 20:0) : 20 // unarmed NPC protects itself
+                        dice.append(RPGDie(id:0,subject:"ENEMY: "+name,threshold:min(95,(enemy?.threshold ?? 65)+modifier),value:Int.random(in:1...100,using:&rng),minute:s.minute,targetActor:targetActor,targetRoll:targetRoll))
                     }
                 }
                 dice += world
@@ -815,7 +824,18 @@ struct ModelScene: Decodable {
                 s.pending?.dice=dice
             }
             s.pending?.risk=finalRisk; s.pending?.skill=finalSkill
-            if combatTurn {s.pending?.combatAction=draft.primary+"|"+draft.target}
+            if combatTurn {
+                s.pending?.combatAction=draft.primary+"|"+draft.target
+                if var prepared=s.pending {
+                    let predicted=RPGRules.outcome(state:s,pending:prepared)
+                    for actor in (s.actors ?? []).filter({$0.state=="DOWN" || predicted.actorHealth[$0.id]==0}) {
+                        if (s.present ?? []).contains(actor.name) {
+                            prepared.dice.append(RPGDie(id:s.dice.count+prepared.dice.count+1,subject:"NPC BLEED: "+actor.id,threshold:nil,value:Int.random(in:1...100),minute:s.minute))
+                        }
+                    }
+                    s.pending=prepared
+                }
+            }
             s.pending?.contractID=contractTitle?.id
             s.pending?.counterContractID=counter?.id; s.pending?.counterPercent=counterPct
             // Bu eylemin süresi içinde sonuçlanan VEGA araştırmaları sahnede bildirilir.
@@ -859,6 +879,20 @@ struct ModelScene: Decodable {
                 if pending.combatAction != nil {
                     let outcome=RPGRules.outcome(state:s,pending:pending)
                     if let res=outcome.resources {next.loadout=res.loadout;next.inventory=res.inventory}
+                    if var actors=next.actors {
+                        for i in actors.indices {
+                            if let hp=outcome.actorHealth[actors[i].id] {
+                                actors[i].hp=hp
+                                actors[i].activity=hp==0 ? "YERDE · tıbbi yardım gerekli" : "Kendini savunuyor"
+                                if hp==0 {actors[i].state="DOWN"}
+                            }
+                            if outcome.actorDeaths.contains(actors[i].id) {
+                                actors[i].state="DEAD"; actors[i].activity="PERMANENT DEATH"
+                                next.note("WORLD","Doğrulanmış NPC ölümü · "+actors[i].name)
+                            }
+                        }
+                        next.actors=actors
+                    }
                     if let prot=outcome.targetProtection,let target=pending.combatAction?.components(separatedBy:"|").dropFirst().first {next.protections=(next.protections ?? [:]);next.protections?[target]=prot}
                     next.energy=min(100,max(0,(s.energy ?? 100)-outcome.energyCost))
                     next.halfRound = !(s.halfRound ?? false)
@@ -907,7 +941,7 @@ struct ModelScene: Decodable {
                 next.choices=answer.choices.prefix(6).filter{!$0.title.isEmpty}.map(choice)
                 next.parallelChoices=answer.parallel.prefix(4).filter{next.knownNPCs.contains($0.person) && !$0.title.isEmpty}.map(choice)
                 next.scene=answer.narrative
-                next.present=Array((codex?.canonical(answer.present) ?? answer.present).filter{validName($0)}.prefix(8))
+                next.present=Array((codex?.canonical(answer.present) ?? answer.present).filter{name in validName(name) && !(next.actors ?? []).contains(where:{$0.name==name && $0.state=="DEAD"})}.prefix(8))
                 if pending.opening {
                     next.location="R-001 | Mars | Prometheus Prime | Elara'nın fizikokimya laboratuvarı"
                     next.hostiles=[]

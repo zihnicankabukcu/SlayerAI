@@ -626,6 +626,9 @@ struct GameView: View {
             }
             panel("Müttefikler ve ilişkiler", OriginsTheme.phosphor) {
                 Text(s.knownNPCs.isEmpty ? "Henüz kayıt yok" : s.knownNPCs.joined(separator: ", ")).font(.callout)
+                ForEach((s.actors ?? []).filter{(s.present ?? []).contains($0.name) && $0.state != "DORMANT"},id: \.id) { actor in
+                    Text(actor.name+" · "+actor.activity+(actor.hp.map{" · HP \($0)/\(actor.maxHP ?? $0)"} ?? "")).font(.caption)
+                }
                 notes(s, ["RELATION", "VOICE", "NPC KNOWLEDGE"])
             }
             panel("Düşmanlar / Nemesis", OriginsTheme.blood) {

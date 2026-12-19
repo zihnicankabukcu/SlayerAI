@@ -71,6 +71,9 @@ enum RPGRules {
         var killed: String? = nil
         var skill: String? = nil
         var targetHP: Int? = nil
+        var actorHealth: [String:Int] = [:]
+        var actorBrief: [String] = []
+        var actorDeaths: Set<String> = []
         var energyCost = 0
         var targetProtection:RPGProtection? = nil
         var resources:RPGResources? = nil
@@ -125,13 +128,28 @@ enum RPGRules {
             if primary=="DEFEND" {o.energyCost = -(o.success ? (o.critical ? 5:3):1)}
             var player=RPGProtection(hp:s.hp,ap:resources.loadout.ap,sp:resources.loadout.sp,resistance:0,absorption:resources.loadout.absorption)
             if !(["RETREAT","FIRING RETREAT"].contains(primary) && o.success) {
-                for die in p.dice where die.subject.hasPrefix("ENEMY: ") && player.hp>0 {
+                for die in p.dice where die.subject.hasPrefix("ENEMY: ") {
                     let name=String(die.subject.dropFirst(7))
                     if name==o.killed {continue}
                     if die.result=="SUCCESS" || die.result=="CRITICAL SUCCESS" {
                         let damage=s.statBank?.enemy(name)?.damage ?? RPGCombatBalance.enemyDamage(name)
-                        player.hit(die.result=="CRITICAL SUCCESS" ? Int((Double(damage)*1.5).rounded(.toNearestOrAwayFromZero)):damage)
+                        let amount=die.result=="CRITICAL SUCCESS" ? Int((Double(damage)*1.5).rounded(.toNearestOrAwayFromZero)):damage
+                        if let actorID=die.targetActor,let actor=s.actors?.first(where:{$0.id==actorID}),let original=actor.hp {
+                            let before=o.actorHealth[actorID] ?? original
+                            guard before>0 else {continue}
+                            let after=max(0,before-amount)
+                            o.actorHealth[actorID]=after
+                            o.actorBrief.append(actor.name+(after==0 ? " yere düştü, ölüm henüz kesinleşmedi." : " kendi savunmasına rağmen isabet aldı."))
+                        } else if player.hp>0 {player.hit(amount)}
                     }
+                }
+            }
+            for die in p.dice where die.subject.hasPrefix("NPC BLEED: ") {
+                let id=String(die.subject.dropFirst("NPC BLEED: ".count))
+                if let actor=s.actors?.first(where:{$0.id==id}),
+                   (actor.state=="DOWN" || o.actorHealth[id]==0), die.value<=35 {
+                    o.actorDeaths.insert(id)
+                    o.actorBrief.append(actor.name+" kan kaybı kontrolünde öldü; kalıcı ölüm.")
                 }
             }
             resources.loadout.ap=player.ap;resources.loadout.sp=player.sp
@@ -150,6 +168,7 @@ enum RPGRules {
         }
         if p.counterContractID != nil { o.hp = 0; o.xp = min(o.xp, 5) }   // pazarlık yaralamaz
         o.narratorBrief = brief(o, risk: risk, check: check != nil, combat: p.combatAction != nil)
+        if !o.actorBrief.isEmpty {o.narratorBrief += "\nNPC motor sonucu (yalnız bu yaralanmalar geçerli): "+o.actorBrief.joined(separator:" ")}
         if let hp = o.targetHP, hp > 0 { o.narratorBrief += "\nHedef isabet aldı fakat hâlâ yaşıyor; öldüğünü veya kaybolduğunu yazma." }
         return o
     }

@@ -41,6 +41,7 @@ struct RPGActorState: Codable {
     var location:String? = nil
     var hp:Int? = nil
     var maxHP:Int? = nil
+    var profileHP:Int? = nil
     var energy:Int? = nil
     var lastReview:Int? = nil
     var nextReview:Int? = nil
@@ -51,10 +52,20 @@ struct RPGActorState: Codable {
 }
 enum RPGWorldLedger {
     static func seedActors(_ master:String) -> [RPGActorState] {
-        master.components(separatedBy:.newlines).compactMap { line in
+        let lines=master.components(separatedBy:.newlines)
+        let profiles=lines.compactMap { line -> (String,Int)? in
+            let f=line.components(separatedBy:" | ")
+            guard f.count>=3, f[0].range(of:#"^P\d{2}$"#,options:.regularExpression) != nil,
+                  f[2].hasPrefix("H0 "), let hp=Int(f[2].dropFirst(3)),hp>0 else {return nil}
+            return (f[1].components(separatedBy:" / ").first ?? f[1],hp)
+        }
+        return lines.compactMap { line in
             let f=line.components(separatedBy:" | ").map{$0.trimmingCharacters(in:.whitespaces)}
             guard f.count>=7, f[0].range(of:#"^(N\d{3}|OPT\d{2})$"#,options:.regularExpression) != nil else {return nil}
-            return RPGActorState(id:f[0],name:f[1],agenda:f[2],boundary:f[5])
+            var actor=RPGActorState(id:f[0],name:f[1],agenda:f[2],boundary:f[5])
+            let key=RPGCodex.norm(f[1])
+            actor.profileHP=profiles.first{ key==RPGCodex.norm($0.0) || key.hasPrefix(RPGCodex.norm($0.0)+" ") }?.1
+            return actor
         }
     }
 
@@ -82,9 +93,9 @@ enum RPGWorldLedger {
                 let ai=actors[i].id=="N002" || RPGCodex.norm(actors[i].name)=="red queen"
                 let scientist=RPGCodex.norm(actors[i].agenda).contains("fizikokimya")
                 actors[i].state="ACTIVE"
-                actors[i].maxHP=ai ? nil : (scientist ? 90 : nil)
+                actors[i].maxHP=ai ? nil : (actors[i].profileHP ?? (scientist ? 90 : nil))
                 actors[i].hp=actors[i].maxHP
-                actors[i].energy=ai ? nil : (scientist ? 100 : nil)
+                actors[i].energy=actors[i].maxHP == nil ? nil : 100
                 actors[i].lastReview=s.minute
                 actors[i].nextReview=s.minute+30
                 actors[i].activity="İlk doğrulanmış temas"
@@ -123,6 +134,7 @@ enum RPGWorldLedger {
         s.jobs=jobs
         var events=s.worldEvents ?? []
         var sectors=s.sectors ?? seedSectors()
+        if sectors.isEmpty {sectors=seedSectors()}
         for die in pending.dice where die.threshold==nil && die.subject.hasPrefix("WORLD DAY") {
             guard !events.contains(where:{$0.check==die.id}) else {continue}
             let zoneRoll=pending.dice.first{$0.minute==die.minute && $0.subject=="WORLD SECTOR"}
