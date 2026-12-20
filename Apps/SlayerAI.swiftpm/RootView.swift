@@ -41,6 +41,7 @@ struct RootView: View {
     @EnvironmentObject private var app: AppState
     @ObservedObject private var ai = AssistantAI.engine
     @ObservedObject private var approvals = ApprovalCenter.shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var columns: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
@@ -56,7 +57,7 @@ struct RootView: View {
             })
         .task {
             library.load()
-            if app.route == nil {
+            if app.route == nil && WorkspaceStore.shared.error == nil {
                 if let latest = library.conversations.max(by: { $0.updatedAt < $1.updatedAt }) {
                     app.route = .chat(latest.id)
                 } else {
@@ -64,6 +65,9 @@ struct RootView: View {
                 }
             }
             await ai.refreshCatalogsIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { library.refreshWorkspace() }
         }
     }
 
@@ -309,6 +313,9 @@ struct SettingsSheet: View {
     @ObservedObject private var approvals = ApprovalCenter.shared
     @ObservedObject private var folderStore = FolderStore.shared
     @State private var pickingFolder = false
+    @State private var pickingWorkspace = false
+    @State private var workspaceStatus = ""
+    @State private var pendingWorkspace = false
 
     var body: some View {
         NavigationStack {
@@ -321,13 +328,37 @@ struct SettingsSheet: View {
                     Text("Kişilik: asistanın karakteri. Profilim: asistanın seni tanıması için. İkisi de her isteğin başına eklenir ve seçili yapay zekâ sağlayıcısına gönderilir; profilde paylaşmak istemediğin bir şey varsa çıkar.")
                 }
                 Section {
+                    Label(WorkspaceStore.shared.cloud ? "iCloud çalışma alanı bağlı" : "Cihaz içi çalışma alanı",
+                          systemImage: WorkspaceStore.shared.cloud ? "icloud.fill" : "internaldrive")
+                    if let error = WorkspaceStore.shared.error { Text(error).foregroundStyle(.orange) }
+                    Button { pickingWorkspace = true; pickingFolder = true } label: { Label("iCloud SlayerAI klasörünü seç", systemImage: "folder.badge.plus") }
+                        .disabled(library.isBusy)
+                    if WorkspaceStore.shared.cloud || WorkspaceStore.shared.error != nil {
+                        Button("iCloud bağlantısını kaldır (sonraki açılış)") {
+                            UserDefaults.standard.removeObject(forKey: WorkspaceStore.bookmarkKey)
+                            pendingWorkspace = true
+                            workspaceStatus = "Bağlantı kaldırılacak; iCloud dosyaları silinmez. Uygulamayı yeniden aç."
+                        }.disabled(library.isBusy)
+                    }
+                    if WorkspaceStore.shared.cloud {
+                        Button { library.refreshWorkspace() } label: { Label("iCloud verilerini yeniden oku", systemImage: "arrow.clockwise") }
+                            .disabled(library.isBusy)
+                        NavigationLink { MemoryOverview() } label: { Label("Kalıcı hafıza", systemImage: "brain") }
+                    }
+                    if !workspaceStatus.isEmpty { Text(workspaceStatus).foregroundStyle(pendingWorkspace ? Color.green : Color.orange) }
+                } header: {
+                    Text("iCloud · Çalışma alanı")
+                } footer: {
+                    Text("Dosyalar → iCloud Drive içinde SlayerAI adlı boş klasör oluştur ve seç. Uygulamayı tamamen kapatıp yeniden aç. Diğer cihazda aynı klasörü seç. İlk boş çalışma alanında yerel veriler kopyalanır; dolu çalışma alanı mevcut verileri kullanır, yerel kayıtlar silinmez. API anahtarları ve cihaz izinleri yerel kalır. Hafıza alanında asistan kendiliğinden okuyabilir ve yeni sürüm yazabilir. Diğer klasörler için izin kuralları değişmez.")
+                }
+                Section {
                     Toggle("Web araması ve sayfa okuma", isOn: $web)
                     Toggle("Dosyalar ve proje sohbetlerinde arama", isOn: $files)
                     Toggle("Klasör okuma/yazma", isOn: $foldersOn)
                 } header: {
                     Text("Araçlar")
                 } footer: {
-                    Text("Asistan her araç eylemi için önce sana sorar. Web araması DuckDuckGo üzerinden yapılır. Her sohbetin araç çubuğundan da değiştirilebilir.")
+                    Text("Özel hafıza ve saat dışında asistan izin gerektiren araç eylemleri için önce sana sorar. Web araması DuckDuckGo üzerinden yapılır. Her sohbetin araç çubuğundan da değiştirilebilir.")
                 }
                 Section {
                     ForEach(folderStore.folders) { f in
@@ -337,7 +368,7 @@ struct SettingsSheet: View {
                         let ids = offsets.map { folderStore.folders[$0].id }
                         ids.forEach { folderStore.remove($0) }
                     }
-                    Button { pickingFolder = true } label: { Label("Klasör ekle", systemImage: "folder.badge.plus") }
+                    Button { pickingWorkspace = false; pickingFolder = true } label: { Label("Klasör ekle", systemImage: "folder.badge.plus") }
                     if !folderStore.error.isEmpty { Text(folderStore.error).font(.footnote).foregroundStyle(.orange) }
                 } header: {
                     Text("Klasörler")
@@ -368,7 +399,19 @@ struct SettingsSheet: View {
                 }
             }
             .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
-                if case .success(let url) = result { folderStore.add(url) }
+                if !pickingWorkspace {
+                    if case .success(let url) = result { folderStore.add(url) }
+                    return
+                }
+                pickingWorkspace = false
+                do {
+                    try WorkspaceStore.selectForNextLaunch(result.get())
+                    pendingWorkspace = true
+                    workspaceStatus = "Klasör seçildi. Uygulamayı tamamen kapatıp yeniden aç."
+                } catch {
+                    pendingWorkspace = false
+                    workspaceStatus = error.localizedDescription
+                }
             }
             .navigationTitle("SLAYER AI · Ayarlar")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Bitti") { app.settingsOpen = false } } }
@@ -381,6 +424,8 @@ struct SettingsSheet: View {
 struct PersonalityEditor: View {
     @State private var text = ""
     @State private var confirmReset = false
+    @State private var sharedBytes: Data?
+    @State private var saveStatus = ""
 
     var body: some View {
         TextEditor(text: $text)
@@ -388,12 +433,31 @@ struct PersonalityEditor: View {
             .padding(.horizontal, 8)
             .navigationTitle("Kişilik")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear { text = Personality.current }
+            .onAppear {
+                text = Personality.current
+                if WorkspaceStore.shared.cloud { sharedBytes = try? WorkspaceStore.read(WorkspaceStore.shared.root.appendingPathComponent("personality.txt")) }
+            }
             .onChange(of: text) { _, new in
+                guard !WorkspaceStore.shared.cloud else { return }
                 // Varsayılanla aynıysa kaydetme: varsayılan güncellenince otomatik yansısın.
                 let same = new.trimmingCharacters(in: .whitespacesAndNewlines) == Personality.defaultText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if same { UserDefaults.standard.removeObject(forKey: Personality.storageKey) }
                 else { UserDefaults.standard.set(new, forKey: Personality.storageKey) }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if WorkspaceStore.shared.cloud {
+                    VStack {
+                        Button("iCloud'a kaydet") {
+                            do {
+                                let data = Data(text.utf8)
+                                try WorkspaceStore.write(data, to: WorkspaceStore.shared.root.appendingPathComponent("personality.txt"), expected: sharedBytes, compare: true)
+                                sharedBytes = data
+                                saveStatus = "Kaydedildi."
+                            } catch { saveStatus = error.localizedDescription }
+                        }.buttonStyle(.borderedProminent)
+                        if !saveStatus.isEmpty { Text(saveStatus).font(.caption) }
+                    }.padding(8)
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -402,7 +466,7 @@ struct PersonalityEditor: View {
             }
             .confirmationDialog("Kişilik metni varsayılana döndürülsün mü?", isPresented: $confirmReset, titleVisibility: .visible) {
                 Button("Varsayılana dön", role: .destructive) {
-                    UserDefaults.standard.removeObject(forKey: Personality.storageKey)
+                    if !WorkspaceStore.shared.cloud { UserDefaults.standard.removeObject(forKey: Personality.storageKey) }
                     text = Personality.defaultText
                 }
             }
@@ -414,6 +478,8 @@ struct ProfileEditor: View {
     @AppStorage(UserProfile.enabledKey) private var enabled = true
     @State private var text = ""
     @State private var confirmReset = false
+    @State private var sharedBytes: Data?
+    @State private var saveStatus = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -424,13 +490,32 @@ struct ProfileEditor: View {
         }
         .navigationTitle("Profilim")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { text = UserProfile.current }
+        .onAppear {
+                text = UserProfile.current
+                if WorkspaceStore.shared.cloud { sharedBytes = try? WorkspaceStore.read(WorkspaceStore.shared.root.appendingPathComponent("profile.txt")) }
+            }
         .onChange(of: text) { _, new in
+                guard !WorkspaceStore.shared.cloud else { return }
             let same = new.trimmingCharacters(in: .whitespacesAndNewlines) == UserProfile.defaultText.trimmingCharacters(in: .whitespacesAndNewlines)
             if same { UserDefaults.standard.removeObject(forKey: UserProfile.storageKey) }
             else { UserDefaults.standard.set(new, forKey: UserProfile.storageKey) }
         }
-        .toolbar {
+        .safeAreaInset(edge: .bottom) {
+                if WorkspaceStore.shared.cloud {
+                    VStack {
+                        Button("iCloud'a kaydet") {
+                            do {
+                                let data = Data(text.utf8)
+                                try WorkspaceStore.write(data, to: WorkspaceStore.shared.root.appendingPathComponent("profile.txt"), expected: sharedBytes, compare: true)
+                                sharedBytes = data
+                                saveStatus = "Kaydedildi."
+                            } catch { saveStatus = error.localizedDescription }
+                        }.buttonStyle(.borderedProminent)
+                        if !saveStatus.isEmpty { Text(saveStatus).font(.caption) }
+                    }.padding(8)
+                }
+            }
+            .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Varsayılana dön", role: .destructive) { confirmReset = true }
             }
@@ -441,5 +526,24 @@ struct ProfileEditor: View {
                 text = UserProfile.defaultText
             }
         }
+    }
+}
+
+struct MemoryOverview: View {
+    @State private var notes: [MemoryStore.Note] = []
+    var body: some View {
+        List {
+            if notes.isEmpty { Text("Henüz hafıza kaydı yok.").foregroundStyle(.secondary) }
+            ForEach(notes, id: \.id) { n in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(n.key).font(.headline)
+                    Text(n.value).textSelection(.enabled)
+                    Text(n.date.formatted()).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Kalıcı hafıza")
+        .onAppear { notes = MemoryStore.notes() }
+        .refreshable { notes = MemoryStore.notes() }
     }
 }

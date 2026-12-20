@@ -5,6 +5,11 @@ enum Personality {
     static let storageKey = "personality.text.v1"
 
     static var current: String {
+        if WorkspaceStore.shared.cloud {
+            let url = WorkspaceStore.shared.root.appendingPathComponent("personality.txt")
+            if let bytes = try? WorkspaceStore.read(url), let text = String(data: bytes, encoding: .utf8), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+            return defaultText
+        }
         let saved = (UserDefaults.standard.string(forKey: storageKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return saved.isEmpty ? defaultText : saved
     }

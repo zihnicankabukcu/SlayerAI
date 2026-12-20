@@ -20,12 +20,7 @@ enum FileError: LocalizedError {
 }
 
 enum FileStore {
-    static let root: URL = {
-        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SlayerAI", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
+    static var root: URL { WorkspaceStore.shared.root }
 
     static var filesDir: URL {
         let url = root.appendingPathComponent("files", isDirectory: true)
@@ -41,7 +36,7 @@ enum FileStore {
     static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "tiff", "bmp"]
 
     static func url(for a: Attachment) -> URL { filesDir.appendingPathComponent(a.stored) }
-    static func data(for a: Attachment) -> Data? { try? Data(contentsOf: url(for: a)) }
+    static func data(for a: Attachment) -> Data? { try? WorkspaceStore.read(url(for: a)) }
 
     static func importFile(from url: URL) throws -> Attachment {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -51,6 +46,7 @@ enum FileStore {
     }
 
     static func importData(_ data: Data, name: String) throws -> Attachment {
+        guard WorkspaceStore.shared.error == nil else { throw WorkspaceError("Çalışma alanı bağlı değil.") }
         guard data.count <= 20_000_000 else { throw FileError.tooBig(name) }
         let ns = name as NSString
         let ext = ns.pathExtension.lowercased()
@@ -62,20 +58,20 @@ enum FileStore {
                 throw FileError.unreadable(name)
             }
             let stored = id + ".jpg"
-            try jpeg.write(to: filesDir.appendingPathComponent(stored), options: .atomic)
+            try WorkspaceStore.write(jpeg, to: filesDir.appendingPathComponent(stored), compare: true)
             return Attachment(name: base + ".jpg", kind: .image, mime: "image/jpeg", stored: stored, size: jpeg.count)
         }
         if ext == "pdf" {
             guard PDFDocument(data: data) != nil else { throw FileError.unreadable(name) }
             let stored = id + ".pdf"
-            try data.write(to: filesDir.appendingPathComponent(stored), options: .atomic)
+            try WorkspaceStore.write(data, to: filesDir.appendingPathComponent(stored), compare: true)
             return Attachment(name: name, kind: .pdf, mime: "application/pdf", stored: stored, size: data.count)
         }
         if ext == "docx" || ext == "xlsx" {
             guard let text = ext == "docx" ? Office.docxText(data) : Office.xlsxText(data) else { throw FileError.unreadable(name) }
             let bytes = Data(text.utf8)
             let stored = id + ".txt"
-            try bytes.write(to: filesDir.appendingPathComponent(stored), options: .atomic)
+            try WorkspaceStore.write(bytes, to: filesDir.appendingPathComponent(stored), compare: true)
             return Attachment(name: name, kind: .text, mime: "text/plain", stored: stored, size: bytes.count)
         }
         if TextExtractor.unreadable.contains(ext) { throw FileError.unsupported(name) }
@@ -83,11 +79,13 @@ enum FileStore {
         guard textExtensions.contains(ext) || decode(data) != nil else { throw FileError.unsupported(name) }
         guard decode(data) != nil else { throw FileError.unreadable(name) }
         let stored = ext.isEmpty ? id : id + "." + ext
-        try data.write(to: filesDir.appendingPathComponent(stored), options: .atomic)
+        try WorkspaceStore.write(data, to: filesDir.appendingPathComponent(stored), compare: true)
         return Attachment(name: name, kind: .text, mime: "text/plain", stored: stored, size: data.count)
     }
 
     static func remove(_ files: [Attachment]) {
+        // Paylaşılan çalışma alanında diğer cihazların referansları henüz gelmemiş olabilir.
+        guard !WorkspaceStore.shared.cloud else { return }
         for a in files { try? FileManager.default.removeItem(at: url(for: a)) }
     }
 
@@ -101,7 +99,7 @@ enum FileStore {
     static func extractText(_ a: Attachment) -> String? {
         switch a.kind {
         case .text: return data(for: a).flatMap(decode)
-        case .pdf: return PDFDocument(url: url(for: a))?.string
+        case .pdf: return data(for: a).flatMap { PDFDocument(data: $0)?.string }
         case .image: return nil
         }
     }
@@ -138,6 +136,15 @@ enum FileStore {
     private var runners: [UUID: ChatRunner] = [:]
     private var loaded = false
     private var projectsReadable = true
+    private var chatBytes: [UUID: Data] = [:]
+    private var projectBytes: Data?
+    var isBusy: Bool { runners.values.contains { $0.busy } }
+
+    func refreshWorkspace() {
+        guard WorkspaceStore.shared.cloud, !isBusy else { return }
+        loaded = false
+        load()
+    }
 
     private var dir: URL {
         let url = FileStore.root.appendingPathComponent("conversations", isDirectory: true)
@@ -152,27 +159,30 @@ enum FileStore {
     func load() {
         guard !loaded else { return }
         loaded = true
+        guard WorkspaceStore.shared.error == nil else { loadError = WorkspaceStore.shared.error ?? "Çalışma alanı bağlı değil."; return }
+        projects = []; conversations = []; chatBytes = [:]; projectBytes = nil; projectsReadable = true
         let fm = FileManager.default
         var problems: [String] = []
 
         if fm.fileExists(atPath: projectsFile.path) {
-            do { projects = try JSONDecoder().decode([Project].self, from: Data(contentsOf: projectsFile)) }
+            do { let bytes = try WorkspaceStore.read(projectsFile); projects = try JSONDecoder().decode([Project].self, from: bytes); projectBytes = bytes }
             catch { projectsReadable = false; problems.append("Proje listesi okunamadı; üzerine yazılmayacak.") }
         }
 
-        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { loadError = "Sohbet klasörü okunamadı."; return }
         var skipped = 0
         for name in names where name.hasSuffix(".json") {
             do {
-                let c = try JSONDecoder().decode(Conversation.self, from: Data(contentsOf: dir.appendingPathComponent(name)))
-                conversations.append(c)
+                let bytes = try WorkspaceStore.read(dir.appendingPathComponent(name))
+                let c = try JSONDecoder().decode(Conversation.self, from: bytes)
+                conversations.append(c); chatBytes[c.id] = bytes
             } catch { skipped += 1 }
         }
         if skipped > 0 { problems.append("\(skipped) sohbet dosyası okunamadı; silinmedi ve üzerine yazılmayacak.") }
 
-        migrateLegacyIfNeeded()
+        if !WorkspaceStore.shared.cloud { migrateLegacyIfNeeded() }
         loadError = problems.joined(separator: " ")
-        if problems.isEmpty { sweepOrphans() }
+        if problems.isEmpty && !WorkspaceStore.shared.cloud { sweepOrphans() }
     }
 
     /// Önceki sürümün tek sohbetini bir kez yeni sohbet olarak içe aktarır; eski dosyaya dokunmaz.
@@ -234,8 +244,7 @@ enum FileStore {
     func newConversation(in projectID: UUID?) -> UUID {
         var c = Conversation()
         c.projectID = projectID
-        conversations.append(c)
-        save(c)
+        if save(c) { conversations.append(c) }
         return c.id
     }
 
@@ -243,8 +252,7 @@ enum FileStore {
         guard let i = conversations.firstIndex(where: { $0.id == id }) else { return }
         var c = conversations[i]
         change(&c)
-        conversations[i] = c
-        save(c)
+        if save(c) { conversations[i] = c }
     }
 
     func rename(_ id: UUID, to title: String) {
@@ -261,17 +269,28 @@ enum FileStore {
         guard let c = conversation(id) else { return }
         runners[id]?.stop()
         runners[id] = nil
-        FileStore.remove(c.files + c.messages.flatMap { $0.attachments ?? [] })
-        try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(id.uuidString).json"))
-        conversations.removeAll { $0.id == id }
+        do {
+            try WorkspaceStore.remove(dir.appendingPathComponent("\(id.uuidString).json"), expected: chatBytes[id])
+            chatBytes[id] = nil
+            FileStore.remove(c.files + c.messages.flatMap { $0.attachments ?? [] })
+            conversations.removeAll { $0.id == id }
+        } catch { loadError = error.localizedDescription }
     }
 
-    private func save(_ c: Conversation) {
+    @discardableResult private func save(_ c: Conversation) -> Bool {
         do {
             let data = try JSONEncoder().encode(c)
-            try data.write(to: dir.appendingPathComponent("\(c.id.uuidString).json"), options: .atomic)
+            do {
+                try WorkspaceStore.write(data, to: dir.appendingPathComponent("\(c.id.uuidString).json"), expected: chatBytes[c.id], compare: true)
+            } catch {
+                WorkspaceStore.recovery(data, name: "\(c.id.uuidString).json")
+                throw error
+            }
+            chatBytes[c.id] = data
+            return true
         } catch {
-            loadError = "Sohbet kaydedilemedi: \(error.localizedDescription)"
+            loadError = "Sohbet kaydedilemedi: \(error.localizedDescription) (yerel kurtarma kopyası denenmiştir)."
+            return false
         }
     }
 
@@ -296,6 +315,7 @@ enum FileStore {
     /// Projeyi ve içindeki sohbetleri siler.
     func deleteProject(_ id: UUID) {
         for c in conversations where c.projectID == id { deleteConversation(c.id) }
+        guard !conversations.contains(where: { $0.projectID == id }) else { return }
         if let p = project(id) { FileStore.remove(p.files) }
         projects.removeAll { $0.id == id }
         saveProjects()
@@ -303,7 +323,11 @@ enum FileStore {
 
     private func saveProjects() {
         guard projectsReadable else { loadError = "Proje listesi okunamadığı için değişiklik kaydedilmedi."; return }
-        do { try JSONEncoder().encode(projects).write(to: projectsFile, options: .atomic) }
-        catch { loadError = "Projeler kaydedilemedi: \(error.localizedDescription)" }
+        do {
+            let data = try JSONEncoder().encode(projects)
+            do { try WorkspaceStore.write(data, to: projectsFile, expected: projectBytes, compare: true) }
+            catch { WorkspaceStore.recovery(data, name: "projects.json"); throw error }
+            projectBytes = data
+        } catch { loadError = "Projeler kaydedilemedi: \(error.localizedDescription) (yerel kurtarma kopyası denenmiştir)." }
     }
 }
