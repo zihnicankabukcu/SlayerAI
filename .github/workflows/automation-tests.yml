@@ -1,0 +1,21 @@
+name: Automation fixtures
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Apps/SlayerAI.swiftpm/AutomationCore.swift'
+      - 'Tests/AutomationFixtures.swift'
+      - '.github/workflows/automation-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Execute deterministic scheduling fixtures
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/AutomationCore.swift Tests/AutomationFixtures.swift -o "$RUNNER_TEMP/automation-tests"
+          "$RUNNER_TEMP/automation-tests"

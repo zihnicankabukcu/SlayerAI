@@ -22,6 +22,7 @@ enum Route: Hashable {
 
 @main
 struct AssistantApp: App {
+    @UIApplicationDelegateAdaptor(AutomationAppDelegate.self) private var automationDelegate
     @StateObject private var library = Library()
     @StateObject private var app = AppState()
 
@@ -32,6 +33,10 @@ struct AssistantApp: App {
                 .environmentObject(app)
                 .tint(AssistantTheme.accent)
                 .preferredColorScheme(.dark)
+        }
+        .backgroundTask(.appRefresh(AutomationCenter.identifier)) {
+            await AutomationCenter.shared.serviceDue()
+            await AutomationCenter.shared.scheduleRefresh()
         }
     }
 }
@@ -69,8 +74,18 @@ struct RootView: View {
             }
             await ai.refreshCatalogsIfNeeded()
         }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            AutomationCenter.shared.load()
+            AutomationCenter.shared.scheduleRefresh()
+            while !Task.isCancelled {
+                await AutomationCenter.shared.serviceDue()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { library.refreshWorkspace() }
+            if phase == .background { AutomationCenter.shared.scheduleRefresh() }
         }
     }
 
@@ -359,6 +374,7 @@ struct SettingsSheet: View {
                     NavigationLink { HealthDashboardView() } label: { Label("Apple Sağlık", systemImage: "heart.text.square") }
                     NavigationLink { AgentDashboard() } label: { Label("Görev merkezi", systemImage: "checklist") }
                     NavigationLink { SelfCheckView() } label: { Label("Sistem denetimi", systemImage: "stethoscope") }
+                    NavigationLink { AutomationDashboard() } label: { Label("Otomasyonlar", systemImage: "clock.badge.checkmark") }
                     NavigationLink { RunnerSettingsView() } label: { Label("Python sunucusu", systemImage: "terminal") }
                     NavigationLink { GitHubSettingsView() } label: { Label("GitHub bağlantısı", systemImage: "chevron.left.forwardslash.chevron.right") }
                     Toggle("Web araması ve sayfa okuma", isOn: $web)

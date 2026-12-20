@@ -44,6 +44,7 @@ enum AssistantTools {
         var tools = [AITool(name: "current_datetime", description: "Şu anki yerel tarih, saat ve saat dilimi.", schema: emptySchema)]
         tools.append(ScientificTools.definition)
         tools += SelfCheck.definitions
+        tools += AutomationCenter.definitions
         tools += TaskJournal.definitions
         if settings.web { tools.append(ResearchTools.definition) }
         if RunnerConnection.config != nil { tools += RunnerTools.definitions }
@@ -116,6 +117,7 @@ enum AssistantTools {
         case "python_run", "python_status", "python_cancel": return ("Python sunucusu", "terminal")
         case "analyze_table": return ("Tablo analizi", "tablecells")
         case "memory_history": return ("Hafıza geçmişi", "clock.arrow.circlepath")
+        case let n where n.hasPrefix("automation_"): return ("Otomasyon", "clock.badge.checkmark")
         case "self_check": return ("Sistem denetimi", "stethoscope")
         case "audit_current_run": return ("Araç denetimi", "checklist")
         case "analyze_numbers": return ("İstatistik / regresyon", "chart.xyaxis.line")
@@ -164,6 +166,9 @@ enum AssistantTools {
         case "analyze_table":
             guard ToolSettings.current.folders, let ref = folder(named: a["folder"] as? String, in: context), let path = a["path"] as? String, !path.isEmpty else { return "HATA: Bağlı klasör ve path gerekli." }
             return FolderTools.analyzeTable(ref, path: path, arguments: a)
+        case "automation_list", "automation_create", "automation_cancel", "automation_report":
+            guard let owner = context.conversationID else { return "HATA: Sohbet kapsamı yok." }
+            return await AutomationCenter.shared.tool(call.name, a, owner: owner)
         case "self_check":
             return SelfCheck.report(SelfCheck.run())
         case "analyze_numbers":
@@ -250,6 +255,9 @@ enum AssistantTools {
     static func approval(for call: AIToolCall, chat: String, context: ToolContext) -> ApprovalRequest? {
         let a = arguments(call)
         switch call.name {
+        case "automation_create", "automation_cancel":
+            let details = ["title", "kind", "start", "repeat", "notify", "id"].compactMap { k in a[k].map { k + ": " + String(describing: $0) } }.joined(separator: "\n")
+            return ApprovalRequest(title: call.name == "automation_create" ? "Bu cihazda otomasyon planlansın mı?" : "Otomasyon durdurulsun mu?", detail: details + "\nHatırlatıcı metni kilit ekranında görünebilir. Denetim için kesin arka plan zamanı garanti değil.", chat: chat, icon:"clock", alwaysKey:nil, alwaysLabel:"")
         case let n where n.hasPrefix("github_"):
             let write = GitHubTools.writes.contains(n)
             let details = ["branch", "path", "ref", "message", "title", "body", "sha", "content", "number", "app", "request_id"].compactMap { k in a[k].map { k + ": " + String(describing: $0) } }.joined(separator: "\n")

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>com.zihnicankabukcu.slayerai.chat.*</string></array>
+<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>com.zihnicankabukcu.slayerai.chat.*</string><string>com.zihnicankabukcu.slayerai.automation.refresh</string></array>
+<key>UIBackgroundModes</key><array><string>fetch</string></array>
 <key>NSHealthShareUsageDescription</key><string>SLAYER AI sağlık panelinde seçtiğin aktivite ve sağlık ölçümlerini cihazda incelemek için.</string>
 <key>NSHealthUpdateUsageDescription</key><string>Senin doğruladığın kilo ve su kayıtlarını Apple Sağlık'a kaydetmek için.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Seçtiğin ses veya videodaki konuşmayı cihaz üzerinde yazıya çevirmek için.</string>
