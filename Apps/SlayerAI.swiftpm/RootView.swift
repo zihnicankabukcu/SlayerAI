@@ -316,8 +316,9 @@ struct SettingsSheet: View {
                 AIEngineSettingsSections(engine: ai)
                 Section {
                     NavigationLink { PersonalityEditor() } label: { Label("Kişilik", systemImage: "theatermasks") }
+                    NavigationLink { ProfileEditor() } label: { Label("Profilim", systemImage: "person.text.rectangle") }
                 } footer: {
-                    Text("Asistanın karakteri ve konuşma tarzı. Yeni sohbet mesajlarında hemen geçerli olur.")
+                    Text("Kişilik: asistanın karakteri. Profilim: asistanın seni tanıması için. İkisi de her isteğin başına eklenir ve seçili yapay zekâ sağlayıcısına gönderilir; profilde paylaşmak istemediğin bir şey varsa çıkar.")
                 }
                 Section {
                     Toggle("Web araması ve sayfa okuma", isOn: $web)
@@ -405,5 +406,40 @@ struct PersonalityEditor: View {
                     text = Personality.defaultText
                 }
             }
+    }
+}
+
+
+struct ProfileEditor: View {
+    @AppStorage(UserProfile.enabledKey) private var enabled = true
+    @State private var text = ""
+    @State private var confirmReset = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Toggle("Profili asistana ver", isOn: $enabled).padding(.horizontal).padding(.vertical, 8)
+            TextEditor(text: $text)
+                .font(.system(.footnote, design: .monospaced))
+                .padding(.horizontal, 8)
+        }
+        .navigationTitle("Profilim")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { text = UserProfile.current }
+        .onChange(of: text) { _, new in
+            let same = new.trimmingCharacters(in: .whitespacesAndNewlines) == UserProfile.defaultText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if same { UserDefaults.standard.removeObject(forKey: UserProfile.storageKey) }
+            else { UserDefaults.standard.set(new, forKey: UserProfile.storageKey) }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Varsayılana dön", role: .destructive) { confirmReset = true }
+            }
+        }
+        .confirmationDialog("Profil metni varsayılana döndürülsün mü?", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("Varsayılana dön", role: .destructive) {
+                UserDefaults.standard.removeObject(forKey: UserProfile.storageKey)
+                text = UserProfile.defaultText
+            }
+        }
     }
 }

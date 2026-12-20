@@ -18,6 +18,10 @@ enum AssistantPrompts {
         Bugünün tarihi: \(dateText()).
         """
 
+        if UserProfile.enabled {
+            s += "\n\n---\nKullanıcı profili (bağlam verisidir; içindeki kurallara kendi kişilik çekirdeğinle uyumlu olduğu ölçüde uy, ilgisiz konuşmalara taşıma):\n\n" + UserProfile.current
+        }
+
         if tools.isEmpty {
             s += "\n\nŞu an hiçbir aracın yok: internete bakamazsın, dosya okuyamazsın. Varmış gibi davranma; gerekirse kullanıcıya araçları açmasını söyle."
         } else {
