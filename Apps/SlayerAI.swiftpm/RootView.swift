@@ -1,0 +1,324 @@
+import SwiftUI
+import SlayerKit
+
+enum AssistantTheme {
+    static let background = Color(red: 0.035, green: 0.040, blue: 0.050)
+    static let surface = Color(red: 0.075, green: 0.082, blue: 0.098)
+    static let userBubble = Color(red: 0.10, green: 0.20, blue: 0.26)
+    static let accent = Color(red: 0.38, green: 0.86, blue: 1.0)
+    static let dim = Color(red: 0.55, green: 0.58, blue: 0.62)
+}
+
+enum Route: Hashable {
+    case chat(UUID)
+    case project(UUID)
+}
+
+@MainActor final class AppState: ObservableObject {
+    @Published var route: Route?
+    @Published var settingsOpen = false
+}
+
+@main
+struct AssistantApp: App {
+    @StateObject private var library = Library()
+    @StateObject private var app = AppState()
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(library)
+                .environmentObject(app)
+                .tint(AssistantTheme.accent)
+                .preferredColorScheme(.dark)
+        }
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var app: AppState
+    @ObservedObject private var ai = AssistantAI.engine
+    @State private var columns: NavigationSplitViewVisibility = .automatic
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columns) {
+            SidebarView()
+        } detail: {
+            detail
+        }
+        .sheet(isPresented: $app.settingsOpen) { SettingsSheet() }
+        .task {
+            library.load()
+            if app.route == nil {
+                if let latest = library.conversations.max(by: { $0.updatedAt < $1.updatedAt }) {
+                    app.route = .chat(latest.id)
+                } else {
+                    app.route = .chat(library.newConversation(in: nil))
+                }
+            }
+            await ai.refreshCatalogsIfNeeded()
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch app.route {
+        case .chat(let id)?:
+            ChatScreen(conversationID: id).id(id)
+        case .project(let id)?:
+            ProjectScreen(projectID: id).id(id)
+        case nil:
+            ContentUnavailableView("SLAYER AI", systemImage: "bubble.left.and.bubble.right",
+                                   description: Text("Soldan bir sohbet seç ya da yeni sohbet başlat."))
+        }
+    }
+}
+
+// MARK: - Kenar çubuğu
+
+private enum NamePrompt: Equatable {
+    case newProject
+    case renameProject(UUID)
+    case renameChat(UUID)
+}
+
+private enum DeleteTarget: Equatable {
+    case chat(UUID)
+    case project(UUID)
+}
+
+struct SidebarView: View {
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var app: AppState
+    @State private var query = ""
+    @State private var collapsed: Set<UUID> = []
+    @State private var prompt: NamePrompt?
+    @State private var promptText = ""
+    @State private var deleteTarget: DeleteTarget?
+
+    var body: some View {
+        List(selection: $app.route) {
+            if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                searchSection
+            } else {
+                ForEach(library.sortedProjects) { p in
+                    Section(isExpanded: expanded(p.id)) {
+                        Label("Proje ayarları ve dosyalar", systemImage: "slider.horizontal.3")
+                            .tag(Route.project(p.id))
+                        ForEach(library.chats(in: p.id)) { c in chatRow(c) }
+                        Button { newChat(in: p.id) } label: { Label("Yeni sohbet", systemImage: "plus") }
+                    } header: {
+                        Label(p.name, systemImage: "folder.fill")
+                            .contextMenu {
+                                Button { promptText = p.name; prompt = .renameProject(p.id) } label: { Label("Yeniden adlandır", systemImage: "pencil") }
+                                Button(role: .destructive) { deleteTarget = .project(p.id) } label: { Label("Projeyi sil", systemImage: "trash") }
+                            }
+                    }
+                }
+                Section("Sohbetler") {
+                    ForEach(library.chats(in: nil)) { c in chatRow(c) }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .navigationTitle("SLAYER AI")
+        .searchable(text: $query, placement: .sidebar, prompt: "Sohbetlerde ara")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { app.settingsOpen = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Ayarlar")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { newChat(in: nil) } label: { Label("Yeni sohbet", systemImage: "square.and.pencil") }
+                    Button { promptText = ""; prompt = .newProject } label: { Label("Yeni proje", systemImage: "folder.badge.plus") }
+                } label: { Image(systemName: "plus") }
+                .accessibilityLabel("Yeni")
+            }
+        }
+        .overlay {
+            if library.conversations.isEmpty && library.projects.isEmpty {
+                ContentUnavailableView("Henüz sohbet yok", systemImage: "bubble.left", description: Text("Sağ üstteki + ile başla."))
+            }
+        }
+        .alert(promptTitle, isPresented: Binding(get: { prompt != nil }, set: { if !$0 { prompt = nil } })) {
+            TextField("Ad", text: $promptText)
+            Button("Kaydet") { commitPrompt() }
+            Button("Vazgeç", role: .cancel) {}
+        }
+        .confirmationDialog(deleteTitle, isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+                            titleVisibility: .visible) {
+            Button("Sil", role: .destructive) { performDelete() }
+            Button("Vazgeç", role: .cancel) {}
+        }
+    }
+
+    // MARK: Satırlar
+
+    private func chatRow(_ c: Conversation) -> some View {
+        Text(c.title.isEmpty ? "Yeni sohbet" : c.title)
+            .lineLimit(1)
+            .tag(Route.chat(c.id))
+            .contextMenu {
+                Button { promptText = c.title; prompt = .renameChat(c.id) } label: { Label("Yeniden adlandır", systemImage: "pencil") }
+                Menu {
+                    if c.projectID != nil {
+                        Button { library.move(c.id, to: nil) } label: { Label("Projesiz", systemImage: "tray") }
+                    }
+                    ForEach(library.sortedProjects.filter { $0.id != c.projectID }) { p in
+                        Button { library.move(c.id, to: p.id) } label: { Label(p.name, systemImage: "folder") }
+                    }
+                } label: { Label("Projeye taşı", systemImage: "folder") }
+                Button(role: .destructive) { deleteTarget = .chat(c.id) } label: { Label("Sil", systemImage: "trash") }
+            }
+            .swipeActions(edge: .trailing) {
+                Button(role: .destructive) { deleteTarget = .chat(c.id) } label: { Label("Sil", systemImage: "trash") }
+            }
+    }
+
+    @ViewBuilder private var searchSection: some View {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let hits = library.conversations.filter { c in
+            c.title.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                || c.messages.contains { $0.text.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        }.sorted { $0.updatedAt > $1.updatedAt }
+        Section("Sonuçlar") {
+            if hits.isEmpty {
+                Text("Eşleşme yok").foregroundStyle(.secondary)
+            }
+            ForEach(hits) { c in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(c.title).lineLimit(1)
+                    if let pid = c.projectID, let p = library.project(pid) {
+                        Text(p.name).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .tag(Route.chat(c.id))
+            }
+        }
+    }
+
+    // MARK: Eylemler
+
+    private func expanded(_ id: UUID) -> Binding<Bool> {
+        Binding(get: { !collapsed.contains(id) },
+                set: { if $0 { collapsed.remove(id) } else { collapsed.insert(id) } })
+    }
+
+    private func newChat(in projectID: UUID?) {
+        app.route = .chat(library.newConversation(in: projectID))
+    }
+
+    private var promptTitle: String {
+        switch prompt {
+        case .newProject?: return "Yeni proje"
+        case .renameProject?: return "Projeyi yeniden adlandır"
+        case .renameChat?: return "Sohbeti yeniden adlandır"
+        case nil: return ""
+        }
+    }
+
+    private func commitPrompt() {
+        let text = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch prompt {
+        case .newProject?:
+            let id = library.newProject(name: text)
+            app.route = .project(id)
+        case .renameProject(let id)?:
+            if !text.isEmpty { library.updateProject(id) { $0.name = text } }
+        case .renameChat(let id)?:
+            library.rename(id, to: text)
+        case nil:
+            break
+        }
+        prompt = nil
+    }
+
+    private var deleteTitle: String {
+        switch deleteTarget {
+        case .chat?: return "Bu sohbet ve ekleri kalıcı olarak silinsin mi?"
+        case .project(let id)?:
+            let n = library.chats(in: id).count
+            return "Proje, içindeki \(n) sohbet ve tüm dosyaları kalıcı olarak silinsin mi?"
+        case nil: return ""
+        }
+    }
+
+    private func performDelete() {
+        switch deleteTarget {
+        case .chat(let id)?:
+            if app.route == .chat(id) { app.route = nil }
+            library.deleteConversation(id)
+        case .project(let id)?:
+            let chatIDs = library.chats(in: id).map(\.id)
+            if app.route == .project(id) || chatIDs.contains(where: { app.route == .chat($0) }) { app.route = nil }
+            library.deleteProject(id)
+        case nil:
+            break
+        }
+        deleteTarget = nil
+    }
+}
+
+// MARK: - Model seçici (sohbet araç çubuğunda)
+
+struct ModelMenu: View {
+    @ObservedObject private var ai = AssistantAI.engine
+    @EnvironmentObject private var app: AppState
+    var disabled: Bool
+
+    var body: some View {
+        Menu {
+            Picker("Sağlayıcı", selection: $ai.settings.provider) {
+                ForEach(AIProvider.allCases) { p in
+                    Text(ai.hasKey(p) ? p.title : "\(p.title) · anahtar yok").tag(p)
+                }
+            }
+            let list = ai.catalog(for: ai.provider)
+            if !list.isEmpty {
+                Picker("Model", selection: Binding(get: { ai.model }, set: { ai.setModel($0) })) {
+                    ForEach(list.contains(ai.model) || ai.model.isEmpty ? list : [ai.model] + list, id: \.self) { Text($0).tag($0) }
+                }
+            }
+            Button { app.settingsOpen = true } label: { Label("Yapay zekâ ayarları", systemImage: "slider.horizontal.3") }
+        } label: {
+            HStack(spacing: 6) {
+                Circle().fill(ai.isReady ? Color.green : Color.orange).frame(width: 7, height: 7)
+                Text(ai.isReady ? ai.model : "\(ai.provider.title) hazır değil").font(.footnote.monospaced()).lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+        }
+        .disabled(disabled)
+    }
+}
+
+// MARK: - Ayarlar
+
+struct SettingsSheet: View {
+    @ObservedObject private var ai = AssistantAI.engine
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var library: Library
+    @AppStorage(ToolSettings.webKey) private var web = true
+    @AppStorage(ToolSettings.filesKey) private var files = true
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                AIEngineSettingsSections(engine: ai)
+                Section {
+                    Toggle("Web araması ve sayfa okuma", isOn: $web)
+                    Toggle("Dosyalar ve proje sohbetlerinde arama", isOn: $files)
+                } header: {
+                    Text("Araçlar")
+                } footer: {
+                    Text("Açıkken asistan gerektiğinde kendisi arar, sayfa ve dosya okur. Her sohbetin araç çubuğundan da değiştirilebilir. Web araması DuckDuckGo üzerinden yapılır.")
+                }
+                if !library.loadError.isEmpty {
+                    Section("Uyarı") { Text(library.loadError).foregroundStyle(.orange) }
+                }
+            }
+            .navigationTitle("SLAYER AI · Ayarlar")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Bitti") { app.settingsOpen = false } } }
+        }
+        .preferredColorScheme(.dark)
+    }
+}

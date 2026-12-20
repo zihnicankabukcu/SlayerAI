@@ -2,11 +2,16 @@ import Foundation
 
 public enum AIRole: String, Codable, Sendable { case user, assistant }
 
-/// Mesaj parçası: metin, görsel ya da PDF. Görsel/PDF her sağlayıcının kendi biçimine çevrilir.
+/// Mesaj parçası: metin, görsel, PDF ya da araç çağrısı/sonucu. Her sağlayıcının kendi biçimine çevrilir.
 public enum AIPart: Sendable {
     case text(String)
     case image(Data, mime: String)
     case pdf(Data, name: String)
+    /// Claude düşünme bloğu (JSON). Araç turlarında bir sonraki istekte aynen geri gönderilmesi gerekir.
+    case thinking(json: String)
+    /// Modelin istediği araç çağrısı. `input` JSON metni; `extra` sağlayıcıya özel ek alan (JSON) ya da nil.
+    case toolUse(id: String, name: String, input: String, extra: String?)
+    case toolResult(id: String, name: String, content: String)
 }
 
 public struct AIMessage: Sendable {
@@ -18,6 +23,26 @@ public struct AIMessage: Sendable {
     public static func assistant(_ text: String) -> AIMessage { AIMessage(role: .assistant, text: text) }
 }
 
+/// Modele sunulan araç. `schema` parametrelerin JSON Schema metnidir.
+public struct AITool: Sendable {
+    public var name: String
+    public var description: String
+    public var schema: String
+    public init(name: String, description: String, schema: String) {
+        self.name = name; self.description = description; self.schema = schema
+    }
+}
+
+public struct AIToolCall: Sendable {
+    public var id: String
+    public var name: String
+    public var input: String
+    public var extra: String?
+    public init(id: String, name: String, input: String, extra: String? = nil) {
+        self.id = id; self.name = name; self.input = input; self.extra = extra
+    }
+}
+
 public struct AIUsageDelta: Sendable {
     public var input = 0, output = 0, cached = 0
 }
@@ -27,18 +52,45 @@ struct AIClient {
     var provider: AIProvider
     var key: String
 
+    struct Partial {
+        var id = ""
+        var name = ""
+        var json = ""
+        var extra: String?
+    }
+
     struct Result {
         var text = ""
         var usage = AIUsageDelta()
         var stopReason: String?
         var refused = false
         var error: String?
+        var calls: [Int: Partial] = [:]
+        var thinking: [Int: [String: Any]] = [:]
+
+        var toolCalls: [AIToolCall] {
+            calls.keys.sorted().compactMap { i -> AIToolCall? in
+                guard let p = calls[i], !p.name.isEmpty else { return nil }
+                let args = p.json.trimmingCharacters(in: .whitespacesAndNewlines)
+                return AIToolCall(id: p.id.isEmpty ? "call_\(i)" : p.id, name: p.name,
+                                  input: args.isEmpty ? "{}" : args, extra: p.extra)
+            }
+        }
+
+        var thinkingBlocks: [String] {
+            thinking.keys.sorted().compactMap { i -> String? in
+                guard let d = thinking[i], let data = try? JSONSerialization.data(withJSONObject: d) else { return nil }
+                return String(data: data, encoding: .utf8)
+            }
+        }
     }
 
     struct Options {
         var model: String
         var maxTokens: Int
         var effort: String?       // yalnız Claude: low / medium / high
+        var tools: [AITool] = []
+        var noTools = false       // araçlar tanımlı kalır ama bu turda çağrılamaz
     }
 
     func stream(system: String, messages: [AIMessage], options: Options,
@@ -74,8 +126,8 @@ struct AIClient {
             onText(result.text)
             if shouldStop(result.text) { break }
         }
-        if let e = result.error, result.text.isEmpty { throw AIError.message("\(provider.title) hatası: " + e) }
-        if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && result.stopReason == "max_tokens" {
+        if let e = result.error, result.text.isEmpty, result.toolCalls.isEmpty { throw AIError.message("\(provider.title) hatası: " + e) }
+        if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && result.stopReason == "max_tokens" && result.toolCalls.isEmpty {
             throw AIError.message("Model cevap yazmadan önce düşünme bütçesini bitirdi. Düşünme eforunu düşür ya da tekrar dene.")
         }
         return result
@@ -105,11 +157,29 @@ struct AIClient {
         }
     }
 
+    private static func jsonObject(_ s: String) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] ?? [:]
+    }
+
+    private func toolObjects(_ tools: [AITool]) -> [[String: Any]] {
+        tools.map { t -> [String: Any] in
+            var schema = Self.jsonObject(t.schema)
+            if schema.isEmpty { schema = ["type": "object", "properties": [String: Any]()] }
+            switch provider {
+            case .anthropic:
+                return ["name": t.name, "description": t.description, "input_schema": schema]
+            case .openai, .gemini:
+                return ["type": "function", "function": ["name": t.name, "description": t.description, "parameters": schema] as [String: Any]]
+            }
+        }
+    }
+
     private func makeRequest(system: String, messages: [AIMessage], options: Options, flags: RequestFlags) throws -> URLRequest {
         var req = URLRequest(url: provider.chatURL, timeoutInterval: 240)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["model": options.model, "stream": true]
+        let usesTools = !options.tools.isEmpty
         switch provider {
         case .anthropic:
             req.setValue(key, forHTTPHeaderField: "x-api-key")
@@ -119,55 +189,129 @@ struct AIClient {
             body["system"] = [["type": "text", "text": system, "cache_control": ["type": "ephemeral"]]]
             body["messages"] = messages.map(Self.anthropicMessage)
             if let effort = flags.effort { body["output_config"] = ["effort": effort] }
+            if usesTools {
+                body["tools"] = toolObjects(options.tools)
+                if options.noTools { body["tool_choice"] = ["type": "none"] }
+            }
         case .openai, .gemini:
             req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             body[flags.completionTokensKey] = options.maxTokens
-            body["messages"] = [["role": "system", "content": system]] + messages.map(Self.openAIMessage)
+            let provider = self.provider
+            body["messages"] = [["role": "system", "content": system]] + messages.flatMap { Self.openAIMessages($0, provider: provider) }
             if flags.includeUsage { body["stream_options"] = ["include_usage": true] }
+            if usesTools {
+                body["tools"] = toolObjects(options.tools)
+                if options.noTools { body["tool_choice"] = "none" }
+            }
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         return req
     }
 
     static func anthropicMessage(_ m: AIMessage) -> [String: Any] {
-        let content: [[String: Any]] = m.parts.map { part in
+        // Claude düşünme blokları içerikte en başta durmalı; araç sonuçları kullanıcı mesajında en başta.
+        var content: [[String: Any]] = []
+        for part in m.parts {
             switch part {
-            case .text(let t): return ["type": "text", "text": t]
+            case .thinking(let json): content.append(jsonObject(json))
+            default: break
+            }
+        }
+        for part in m.parts {
+            switch part {
+            case .thinking: break
+            case .text(let t): content.append(["type": "text", "text": t])
             case .image(let d, let mime):
-                return ["type": "image", "source": ["type": "base64", "media_type": mime, "data": d.base64EncodedString()]]
+                content.append(["type": "image", "source": ["type": "base64", "media_type": mime, "data": d.base64EncodedString()]])
             case .pdf(let d, _):
-                return ["type": "document", "source": ["type": "base64", "media_type": "application/pdf", "data": d.base64EncodedString()]]
+                content.append(["type": "document", "source": ["type": "base64", "media_type": "application/pdf", "data": d.base64EncodedString()]])
+            case .toolUse(let id, let name, let input, _):
+                content.append(["type": "tool_use", "id": id, "name": name, "input": jsonObject(input)])
+            case .toolResult(let id, _, let result):
+                content.append(["type": "tool_result", "tool_use_id": id, "content": result])
             }
         }
         return ["role": m.role.rawValue, "content": content]
     }
 
-    static func openAIMessage(_ m: AIMessage) -> [String: Any] {
+    /// OpenAI biçiminde bir AI mesajı birden çok mesaja açılabilir (her araç sonucu ayrı `tool` mesajıdır).
+    static func openAIMessages(_ m: AIMessage, provider: AIProvider) -> [[String: Any]] {
         // Yalnız metin içeren mesaj düz metin olarak gider (en geniş uyumluluk).
-        if m.parts.count == 1, case .text(let t) = m.parts[0] { return ["role": m.role.rawValue, "content": t] }
-        let content: [[String: Any]] = m.parts.map { part in
+        if m.parts.count == 1, case .text(let t) = m.parts[0] { return [["role": m.role.rawValue, "content": t]] }
+
+        var out: [[String: Any]] = []
+        var texts: [String] = []
+        var calls: [[String: Any]] = []
+        var rich: [[String: Any]] = []
+
+        for part in m.parts {
             switch part {
-            case .text(let t): return ["type": "text", "text": t]
+            case .thinking: break
+            case .text(let t):
+                texts.append(t)
+                rich.append(["type": "text", "text": t])
             case .image(let d, let mime):
-                return ["type": "image_url", "image_url": ["url": "data:\(mime);base64,\(d.base64EncodedString())"]]
+                rich.append(["type": "image_url", "image_url": ["url": "data:\(mime);base64,\(d.base64EncodedString())"]])
             case .pdf(let d, let name):
-                return ["type": "file", "file": ["filename": name, "file_data": "data:application/pdf;base64,\(d.base64EncodedString())"]]
+                rich.append(["type": "file", "file": ["filename": name, "file_data": "data:application/pdf;base64,\(d.base64EncodedString())"]])
+            case .toolUse(let id, let name, let input, let extra):
+                var call: [String: Any] = ["id": id, "type": "function", "function": ["name": name, "arguments": input]]
+                if let extra, let obj = try? JSONSerialization.jsonObject(with: Data(extra.utf8)) { call["extra_content"] = obj }
+                calls.append(call)
+            case .toolResult(let id, let name, let result):
+                var msg: [String: Any] = ["role": "tool", "tool_call_id": id, "content": result]
+                if provider == .gemini { msg["name"] = name }
+                out.append(msg)
             }
         }
-        return ["role": m.role.rawValue, "content": content]
+
+        if !calls.isEmpty {
+            let content: Any = texts.isEmpty ? NSNull() : texts.joined(separator: "\n\n")
+            out.append(["role": "assistant", "content": content, "tool_calls": calls])
+        } else if !rich.isEmpty {
+            out.append(["role": m.role.rawValue, "content": rich])
+        }
+        return out
     }
 
     // MARK: Akış ayrıştırma
 
     static func parseAnthropic(_ o: [String: Any], into r: inout Result) {
+        let index = o["index"] as? Int ?? 0
         switch o["type"] as? String {
         case "message_start":
             if let u = (o["message"] as? [String: Any])?["usage"] as? [String: Any] {
                 r.usage.input += (u["input_tokens"] as? Int ?? 0) + (u["cache_creation_input_tokens"] as? Int ?? 0)
                 r.usage.cached += u["cache_read_input_tokens"] as? Int ?? 0
             }
+        case "content_block_start":
+            guard let b = o["content_block"] as? [String: Any] else { break }
+            switch b["type"] as? String {
+            case "tool_use":
+                var p = Partial()
+                p.id = b["id"] as? String ?? ""
+                p.name = b["name"] as? String ?? ""
+                r.calls[index] = p
+            case "thinking":
+                r.thinking[index] = ["type": "thinking", "thinking": b["thinking"] as? String ?? "", "signature": b["signature"] as? String ?? ""]
+            case "redacted_thinking":
+                r.thinking[index] = b
+            default: break
+            }
         case "content_block_delta":
-            if let d = o["delta"] as? [String: Any], d["type"] as? String == "text_delta", let t = d["text"] as? String { r.text += t }
+            guard let d = o["delta"] as? [String: Any] else { break }
+            switch d["type"] as? String {
+            case "text_delta":
+                if let t = d["text"] as? String { r.text += t }
+            case "input_json_delta":
+                r.calls[index]?.json += d["partial_json"] as? String ?? ""
+            case "thinking_delta":
+                let old = r.thinking[index]?["thinking"] as? String ?? ""
+                r.thinking[index]?["thinking"] = old + (d["thinking"] as? String ?? "")
+            case "signature_delta":
+                r.thinking[index]?["signature"] = d["signature"] as? String ?? ""
+            default: break
+            }
         case "message_delta":
             if let u = o["usage"] as? [String: Any] { r.usage.output = u["output_tokens"] as? Int ?? r.usage.output }
             if let reason = (o["delta"] as? [String: Any])?["stop_reason"] as? String {
@@ -182,7 +326,30 @@ struct AIClient {
 
     static func parseOpenAI(_ o: [String: Any], into r: inout Result) {
         if let choices = o["choices"] as? [[String: Any]], let first = choices.first {
-            if let d = first["delta"] as? [String: Any], let t = d["content"] as? String { r.text += t }
+            if let d = first["delta"] as? [String: Any] {
+                if let t = d["content"] as? String { r.text += t }
+                if let tcs = d["tool_calls"] as? [[String: Any]] {
+                    for tc in tcs {
+                        let id = tc["id"] as? String ?? ""
+                        let last = r.calls.keys.max()
+                        let idx: Int
+                        if let i = tc["index"] as? Int { idx = i }
+                        else if !id.isEmpty { idx = (last ?? -1) + 1 }       // bazı sağlayıcılar index göndermez
+                        else { idx = last ?? 0 }
+                        var p = r.calls[idx] ?? Partial()
+                        if !id.isEmpty { p.id = id }
+                        if let f = tc["function"] as? [String: Any] {
+                            if let n = f["name"] as? String, !n.isEmpty { p.name = n }
+                            if let a = f["arguments"] as? String { p.json += a }
+                        }
+                        if let ex = tc["extra_content"], JSONSerialization.isValidJSONObject(ex),
+                           let data = try? JSONSerialization.data(withJSONObject: ex) {
+                            p.extra = String(data: data, encoding: .utf8)
+                        }
+                        r.calls[idx] = p
+                    }
+                }
+            }
             if let reason = first["finish_reason"] as? String {
                 r.stopReason = reason == "length" ? "max_tokens" : reason
                 if reason == "content_filter" { r.refused = true }
