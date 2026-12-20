@@ -1,0 +1,84 @@
+import Foundation
+
+/// Kullanıcının eklediği klasörlerde okuma/yazma. Yol dışarı çıkamaz (".." ve sembolik bağlantı denetimi).
+enum FolderTools {
+    private static let lost = "HATA: Klasöre erişilemedi (erişim süresi dolmuş olabilir). Ayarlar › Klasörler'den klasörü yeniden ekle."
+
+    private static func withRoot<T>(_ ref: FolderRef, _ body: (URL) -> T) -> T? {
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: ref.bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return body(url)
+    }
+
+    private static func safeURL(root: URL, path: String) -> URL? {
+        let parts = path.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." }
+        guard !parts.contains("..") else { return nil }
+        let base = root.resolvingSymlinksInPath()
+        let target = parts.reduce(base) { $0.appendingPathComponent($1) }.resolvingSymlinksInPath()
+        guard target.path == base.path || target.path.hasPrefix(base.path + "/") else { return nil }
+        return target
+    }
+
+    static func list(_ ref: FolderRef, path: String) -> String {
+        withRoot(ref) { root -> String in
+            guard let dir = safeURL(root: root, path: path) else { return "HATA: Geçersiz yol." }
+            guard let items = try? FileManager.default.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey], options: [.skipsHiddenFiles]) else {
+                return "HATA: Klasör okunamadı: \(path.isEmpty ? ref.name : path)"
+            }
+            if items.isEmpty { return "(boş)" }
+            let lines = items.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                .prefix(300).map { u -> String in
+                    let v = try? u.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+                    if v?.isDirectory == true { return u.lastPathComponent + "/" }
+                    return "\(u.lastPathComponent) · \(FileStore.sizeText(v?.fileSize ?? 0))"
+                }
+            return lines.joined(separator: "\n") + (items.count > 300 ? "\n[… \(items.count - 300) öğe daha]" : "")
+        } ?? lost
+    }
+
+    static func read(_ ref: FolderRef, path: String, offset: Int) -> String {
+        withRoot(ref) { root -> String in
+            guard let url = safeURL(root: root, path: path) else { return "HATA: Geçersiz yol." }
+            let ext = url.pathExtension.lowercased()
+            if let hint = TextExtractor.hint(for: ext) { return "HATA: " + hint }
+            if FileStore.imageExtensions.contains(ext) { return "HATA: Görseller metin olarak okunamaz." }
+            guard FileManager.default.fileExists(atPath: url.path) else { return "HATA: Dosya yok: \(path)" }
+            guard let text = TextExtractor.extract(url: url) else {
+                return "HATA: Dosya okunamadı (iCloud'da indirilmemiş ya da desteklenmeyen biçim olabilir)."
+            }
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "HATA: Dosyada okunabilir metin yok." }
+            return AssistantTools.slice(text, offset: offset, limit: 20_000, header: "\(ref.name)/\(path)")
+        } ?? lost
+    }
+
+    static func exists(_ ref: FolderRef, path: String) -> Bool {
+        withRoot(ref) { root -> Bool in
+            guard let url = safeURL(root: root, path: path) else { return false }
+            return FileManager.default.fileExists(atPath: url.path)
+        } ?? false
+    }
+
+    static func write(_ ref: FolderRef, path: String, content: String, overwrite: Bool) -> String {
+        withRoot(ref) { root -> String in
+            guard let url = safeURL(root: root, path: path), url.path != root.resolvingSymlinksInPath().path else { return "HATA: Geçersiz yol." }
+            let ext = url.pathExtension.lowercased()
+            guard FileStore.textExtensions.contains(ext) else {
+                return "HATA: Yalnız metin biçimleri yazılır (.txt, .md, .csv, .json …). Numbers/Excel için .csv yaz; Numbers açar."
+            }
+            let data = Data(content.utf8)
+            guard data.count <= 1_000_000 else { return "HATA: İçerik 1 MB'tan büyük." }
+            let existed = FileManager.default.fileExists(atPath: url.path)
+            if existed && !overwrite { return "HATA: Dosya zaten var. Üzerine yazmak için overwrite=true ver (ayrıca izin sorulur)." }
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+                return "Yazıldı: \(ref.name)/\(path) (\(FileStore.sizeText(data.count)))" + (existed ? " — mevcut dosyanın üzerine." : ".")
+            } catch {
+                return "HATA: Yazılamadı: \(error.localizedDescription)"
+            }
+        } ?? lost
+    }
+}

@@ -16,3 +16,12 @@ Derleme: GitHub Actions `Build` (her push'ta iki uygulama), `TestFlight` (elle; 
 - **Dosyalar:** mesaja görsel/PDF/metin eki; sohbet ve proje bağlamına metin/PDF dosyası. Görsel ve PDF modele doğrudan gider, metin dosyaları satır içi ya da `read_file` ile okunur.
 - **Araçlar (hepsi cihazda):** `web_search` (DuckDuckGo), `read_url`, `read_file`, `list_files`, `search_chats`, `current_datetime`. Ayarlardan ve sohbetteki araç menüsünden açılıp kapanır. Araç sonuçları güvenilmeyen veri sayılır (istem enjeksiyonuna karşı sistem metninde uyarı).
 - **Çekirdek:** `SlayerKit` artık Claude, ChatGPT ve Gemini için araç çağırma döngüsü (`AIEngine.agent`) sunar; `stream`/`respond` değişmedi, SLAYER ORIGINS etkilenmez.
+
+### İzinler, klasörler ve ofis dosyaları (v8)
+
+- Asistanın her araç eylemi (web araması, sayfa okuma, dosya/klasör okuma, sohbetlerde arama) çalışmadan önce izin penceresi gösterir. **Yazma her zaman sorulur.**
+- "Hep izin ver" yalnız tek bir şeye uygulanır: web araması, tek bir alan adı (`host:<alan>`), bir klasör, dosya okuma ya da proje sohbetlerinde arama. Tüm internete genel izin yoktur. Kalıcı izinler Ayarlar › Kalıcı izinler'den tek tek iptal edilir.
+- Sayfa başka bir siteye yönlendirirse otomatik gidilmez; hedef için yeni izin istenir. Yerel ağ adresleri okunmaz.
+- Klasörler: Ayarlar › Klasörler'den eklenir (güvenlik kapsamlı yer imi). `list_folder`, `read_folder_file`, `write_folder_file`; yollar klasör dışına çıkamaz, yazma yalnız metin/CSV (≤1 MB), üzerine yazma ayrıca onay ister.
+- `.docx` ve `.xlsx` okunur (metin çıkarılır). Numbers/Pages/Keynote doğrudan okunamaz: Excel (.xlsx), CSV ya da PDF olarak dışa aktar.
+- Asistan mesajlarında hoparlör düğmesi sesli okur (sistem sesi). Dikte için klavyedeki mikrofon kullanılır.
