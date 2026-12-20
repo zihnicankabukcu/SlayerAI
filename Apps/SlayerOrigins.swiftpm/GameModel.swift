@@ -118,6 +118,7 @@ struct RPGState: Codable {
     var scenarioOpening: String? = nil
     var scenarioWorld: String? = nil
     var scenarioPlayer: String? = nil
+    var rootGM: Bool? = nil // opt in at CLEAN START; legacy campaigns preserve their narrative route
     var location = "R-001 | Mars | Prometheus Prime | Elara'nın laboratuvarı"
     var xp = 0
     var hp = 100
@@ -588,9 +589,12 @@ struct ModelScene: Decodable {
             s.statBank=RPGStatBank.parse(disk.masterText)
             codex?.ensureSeeded(master:disk.masterText)
             try codex?.archiveLegacyMemory()
-            s.scenarioOpening=codex?.openingContext()
-            s.scenarioWorld=codex?.text("Dunya.txt",limit:1800)
-            s.scenarioPlayer=codex?.text("Oyuncu.txt",limit:1800)
+            s.rootGM=Self.hasRootGM(disk.masterText)
+            if s.rootGM != true {
+                s.scenarioOpening=codex?.openingContext()
+                s.scenarioWorld=codex?.text("Dunya.txt",limit:1800)
+                s.scenarioPlayer=codex?.text("Oyuncu.txt",limit:1800)
+            }
             s.autonomousFlow=true
             s.actors=RPGWorldLedger.seedActors(disk.masterText)
             s.sectors=RPGWorldLedger.seedSectors()
@@ -1102,6 +1106,58 @@ struct ModelScene: Decodable {
     }
     // MARK: Anlatı hattı — model yalnızca anlatır; kurallar, zar, saat ve kayıt koddadır.
     static let openingCast=["Elara Voss","VEGA","Red Queen"]
+    // SAVE1 is the sole narrative constitution in new compact-master campaigns.
+    // Keep the original bytes in RPGDisk; this only selects text for the GM request.
+    nonisolated static func rootSections(_ master:String)->[(id:String, body:String)] {
+        var result:[(id:String, body:String)]=[]
+        var id=""
+        var lines:[String]=[]
+        for line in master.components(separatedBy:"\n") {
+            if line.range(of:#"^\[[A-Z0-9]+\] "#,options:.regularExpression) != nil,
+               let end=line.firstIndex(of:"]") {
+                if !lines.isEmpty {result.append((id,lines.joined(separator:"\n")))}
+                id=String(line[line.index(after:line.startIndex)..<end])
+                lines=[]
+            }
+            lines.append(line)
+        }
+        if !lines.isEmpty {result.append((id,lines.joined(separator:"\n")))}
+        return result
+    }
+    nonisolated static func hasRootGM(_ master:String)->Bool {
+        let ids=Set(rootSections(master).map(\.id))
+        return Set(["0","A","B","C","C1","C2","D","L"]).isSubset(of:ids)
+    }
+    nonisolated static func rootGMContext(_ master:String,opening:Bool,cast:[String],command:String,combat:Bool)->String {
+        if opening {return master}
+        // Preserve original prose of relevant sections, not a second authored synopsis.
+        // Only the currently relevant personality rows travel; the common C2 rules remain.
+        let names=Set(cast.map{RPGCodex.norm(RPGCodex.fileName($0))})
+        let text=RPGCodex.norm(command)
+        var ids: Set<String> = ["","0","A","B","C","C1","C2","D"]
+        if names.contains("vega") || names.contains("red queen") || names.contains("kızıl kraliçe") {ids.insert("D1")}
+        // A discovered room label may omit the planet. Keep R001's ongoing catastrophe
+        // as GM background rather than dropping it when a room name changes.
+        ids.insert("D3")
+        if combat {ids.insert("D2");ids.insert("G3")}
+        if ["muzik","telefon","sarki","rammstein","playlist"].contains(where:{text.contains($0)}) {ids.insert("B1")}
+        if ["market","contract","sozlesme","alisveris","arastir","gorev"].contains(where:{text.contains($0)}) {ids.insert("H")}
+        return rootSections(master).compactMap { part -> String? in
+            if part.id=="J" {
+                // Native UI owns layout, but the dialogue-interrupt contract is narrative.
+                let dialogue=part.body.components(separatedBy:"\n").filter{$0.hasPrefix("DIALOGUE CONTRACT")}.joined(separator:"\n")
+                return dialogue.isEmpty ? nil : dialogue
+            }
+            guard ids.contains(part.id) else {return nil}
+            guard part.id=="C2" else {return part.body}
+            return part.body.components(separatedBy:"\n").filter { line in
+                guard line.range(of:#"^(N\d{3}|OPT\d{2}) \| "#,options:.regularExpression) != nil else {return true}
+                let fields=line.components(separatedBy:" | ")
+                guard fields.count>=2 else {return false}
+                return names.contains(RPGCodex.norm(RPGCodex.fileName(fields[1])))
+            }.joined(separator:"\n")
+        }.joined(separator:"\n\n")
+    }
     private static func diceText(_ d:RPGDie)->String {
         guard d.threshold != nil else {return "Dünya olayı eğilimi (\(d.subject)): \(RPGEngine.category(d.value))"}
         let r=["CRITICAL FAILURE":"KRİTİK BAŞARISIZLIK","CRITICAL SUCCESS":"KRİTİK BAŞARI","SUCCESS":"BAŞARI","FAILURE":"BAŞARISIZLIK"][d.result] ?? d.result
@@ -1125,7 +1181,8 @@ struct ModelScene: Decodable {
         let actorContext=(s.actors ?? []).filter{cast.contains($0.name) && $0.state=="ACTIVE"}.map{"\($0.name): gündem \($0.agenda); sınır \($0.boundary)"}.joined(separator:"\n")
         let jobContext=((s.jobs ?? [])+(p.jobs ?? [])).map{"\($0.actor): \($0.title) / \($0.status) / hedef zaman \($0.due)"}.suffix(12).joined(separator:"\n")
         let inventory=s.inventory.isEmpty ? "yok" : s.inventory.sorted{$0.key<$1.key}.map{"\($0.key) ×\($0.value)"}.joined(separator:", ")
-        let chronology=s.day<=3 ? (s.scenarioOpening ?? codex.openingContext()) : ""
+        let useRoot=s.rootGM == true
+        let chronology=(!useRoot && s.day<=3) ? (s.scenarioOpening ?? codex.openingContext()) : ""
         // Replay actual alternating player/GM messages, not a repeated report in one user prompt.
         // Legacy archives have no exact separator; recover standard single-line command headers.
         let chronicles=s.notes.filter{$0.category=="CHRONICLE"}
@@ -1182,16 +1239,43 @@ struct ModelScene: Decodable {
         let charter="""
         Sen Türkçe interaktif bilimkurgu RPG anlatıcısısın. İyi bir insan yönetmenin oynattığı rol yapma sohbeti gibi yaz: sahici karakterler, anlamlı konuşmalar, olaydan doğan atmosfer. Oynanan an başlı başına değerlidir; bir sonraki kilometre taşına yetişmek amaç değildir. Geçmiş sahneler olay hafızasıdır, anlatım kalıbı veya tekrar edilmesi gereken davranış örneği değildir.
         """
-        let authoredRules=codex.text("Anlatici.txt",limit:3500).nilIfEmpty ?? CodexSeeds.narrator
-        let prompt=Self.maskName("""
+        let authoredRules=useRoot ? "" : (codex.text("Anlatici.txt",limit:3500).nilIfEmpty ?? CodexSeeds.narrator)
+        let rootRules=useRoot ? Self.rootGMContext(disk.masterText,opening:p.opening,cast:cast,command:p.command,combat:s.combat) : ""
+        let playerWorld=useRoot ? "" : """
         OYUNCU KARAKTERİ:
         \(s.scenarioPlayer ?? codex.text("Oyuncu.txt",limit:1800))
 
         DÜNYA (GM bilgisi; oyuncuya toplu ifşa etme, fakat NPC'nin kendi geçmişinden ve eriştiği kaynaklardan bildiği kısmı doğal biçimde aktar):
         \(s.scenarioWorld ?? codex.text("Dunya.txt",limit:1800))
+        """
+        // In root mode the original C2 cards define personality; disk profiles contribute memory only.
+        let rootNames: Set<String> = useRoot ? Set(Self.rootSections(disk.masterText).filter{$0.id=="C2"}.flatMap{$0.body.components(separatedBy:"\n")}.compactMap { line -> String? in
+            guard line.range(of:#"^(N\d{3}|OPT\d{2}) \| "#, options:.regularExpression) != nil else {return nil}
+            let f=line.components(separatedBy:" | ")
+            return f.count>=2 ? RPGCodex.norm(RPGCodex.fileName(f[1])) : nil
+        }) : []
+        let personContext=useRoot ? cast.map{ name in
+            let fromRoot=rootNames.contains(RPGCodex.norm(RPGCodex.fileName(name)))
+            return name+"\n"+codex.context(for:[name],campaign:s.campaignID,profileLimit:fromRoot ? 0 : 5000)
+        }.joined(separator:"\n\n") : (codex.context(for:cast,campaign:s.campaignID).nilIfEmpty ?? cast.joined(separator:", "))
+        let narrativeStyle=useRoot ? """
+        Orijinal SAVE1 anlatım, karakter, tempo ve diyalog anayasasıdır. Oyun motorunun kesin sonuçları ve son gerçek sahne güncel otoritedir. Açılış kronolojisi giriş sınırıdır, acele hedefi değildir; önemli anlarda oyuncu iradesi korunur. Felaketin nedeni bilinmese de NPC kendi yaşadıklarını ve ulaşan bilgileri bilir. Kaydı olmayan mekanik sonucu kesinleştirme. Türkçe sahne ve AD: "söz" biçimiyle yaz; yalnız motorun aşağıdaki iki bloğu ekle.
+        """ : """
+        ANLATIM VE OYUNCU İRADESİ (öncelikli; eski tempo ve duraklatma talimatlarını bu şekilde yorumla):
+        - Önce insanı dinle. Bir soru doğrudan sorulduysa karakter bildiği yanıtı doğal olarak verir. Şaşkınlık, güvensizlik, yalnızlık, mizah, yas veya bilimsel merak bir "iş emri" değildir; cevabı yalnız prosedüre veya çıkışa çevirme. Bir itiraz ya da yeni bilgi karşısında samimi tepki, kısa bir sessizlik veya anlamlı soru tek başına tamamlanmış bir sahne olabilir. Belirsizliği her replikte açıklama; gerçekten bilinmeyen neden ile zaten bilinen olayı ayır.
+        - Her NPC'yi kendi kişilik, meslek, duygusal geçmiş, bilgi ve mevcut ilişkisinden oynat. Bir yabancıya doğal ihtiyat ve insani ilgi birlikte mümkündür. Kendine ait hayatı olması her yanıtta bağımsız görev yapmasını gerektirmez. Uygun olduğunda konuşur, susar, şaka yapar, itiraz eder, yardımcı olur veya işine döner. Bir bilim insanı sürekli asker ya da dedektif gibi davranmaz; bir asker de sürekli danışman gibi konuşmaz. Karakterler aynı konuşma biçimini paylaşmaz.
+        - Korku ve tempo yerel tehlikenin NİTELİĞİNE bağlıdır: görece güvenli bir odada birkaç dakikalık konuşma, şoku sindirme, mevcut kayıtları gösterme ve temel yardım makuldür; yakın ve somut tehditte öncelikler değişir ve karakter kendi adına harekete geçer. Genel felaket tek başına her cümleyi acele tahliyeye, sürekli alarma veya yeni saldırıya dönüştürmez. Sessizlik ve geçici güvenlik de gerilim yaratır. Ne yapay gecikme ne zorunlu hızlanma. Olaylar saat ve gerçek mesafeyle tutarlı olsun.
+        - Krizden önce orada yaşayan karakterler kendi yaşadıklarını hatırlar; ağ kesintisi geçmişte duyulan anonsu, AI raporunu ya da kişisel tanıklığı silmez. Açılışta ağır felaket oyuncudan önce gerçekleşmiştir; uygun karakter, kendi yaşadığı veya erişilebilir kayıtların gösterdiği ciddi hasarı, tahliye/kayıp haberlerini ve kendi kaygılarını paylaşabilir. Kesin kökeni, anlık erişimi veya güncel kapsamı bilmeyebilir. Yerleşik tarih ve konum sorulursa açıkça söyle; doğrulanmış bilgiyi gereksiz şüpheye çevirme. AI'lar birbirinden bağımsızdır, yalnız anlamlı katkıları olduğunda konuşur.
+        - Örnek yaklaşım (replik, olay veya rota olarak kopyalama): yabancı imkânsız bir yer ve tarih söylediğinde bilim insanı gerçekten şaşırır, kısa bir açıklama yapar, bir kanıt sunabilir; yakınlarına ulaşamadığını anlatırken kişisel duygusu görünür. Yakın tehdit, kendi ihtiyacı veya gelişen konuşma gerektiriyorsa sözü kesebilir; yoksa sohbet kendi ritminde sürer. Aynı kişinin bir sonraki sakin sahnede aynı korku hatırlatmasını yapması gerekmez.
+        - Oyuncunun söylediği söz ve açıkça seçtiği eylem dışında ona düşünce, duygu, hareket veya karar atama. Bir NPC kendi adına hazırlık yapabilir, konuşabilir veya ayrılabilir; bu oyuncunun onu takip ettiğini göstermez. Birlikte gitmek açıkça kabul edildiyse makul mesafeyi ilerlet, yeni ciddi tehlike/karar varsa dur. Her yanıtta rota seçeneği, soru, yeni ipucu veya eylem zorunlu değil. Doğal bir konuşma anında durmak oyuncu kontrolünü elinden almak değildir. Önemli karar gerektiğinde KARAR alanını işaretle.
+        - Türkçe gündelik ve karaktere uygun replikler; seçici, akıcı sahne betimi. Bir elin/ekranın/kapının her küçük hareketini rapor etme. Konuşulan duyguyu ve anlamlı davranışı göster. Korku, kayıp, bilimkurgu, aksiyon, mizah ve güvenli yaşam birbirinin doğal karşıtıdır. Mahrem sahneler açık cinsel betimleme olmadan yazılır.
+        - Kesin mekanik sonucu değiştirme. Kaydı olmayan erişim, eşya, hasar veya ölümü kendiliğinden kesinleştirme. Önceki olayları tekrar başlatma. Yalnız sahne metni; oyun dışı yönlendirme, Markdown, istatistik yok. Konuşma satırı biçimi: AD: "söz". Oyuncuya "sen" diye hitap et.
+        """
+        let prompt=Self.maskName("""
+        \(playerWorld)
         \(chronology.isEmpty ? "" : "\nKampanyanın arka planı ve karşılaşma sırası yalnız süreklilik/erken giriş sınırıdır. Bir yapılacaklar listesi, süre hedefi veya oyuncuyu sıradaki olaya itme emri DEĞİLDİR.\n"+chronology+"\n")
         SAHNEDEKİ KARAKTERLER:
-        \(codex.context(for:cast,campaign:s.campaignID).nilIfEmpty ?? cast.joined(separator:", "))
+        \(personContext)
         \(actorContext)
         \(initiatives.isEmpty ? "" : "ARKA PLAN MEKANİK KONTROLÜ (konuşma konusu veya zorunlu sahne eylemi değildir; yalnız gerçekten girişilen ilgili işte kullan, gerçekleşmediyse anlatma):\n"+initiatives)
 
@@ -1220,15 +1304,7 @@ struct ModelScene: Decodable {
         Bu tur motorun ayırdığı süre: \(p.minutes) dakika; bu süreyi doldurmak için ek olay üretme. Son kullanıcı mesajı bu turun girdisidir. FREE ACTION etiketi bir görev zorunluluğu değil, oyuncunun kendi sözü veya eylemi olabilir; niyetini Türkçe bağlamdan anla.
 
         GÖREV: Oyun dünyasının canlı, edebi sahnesini yaz. \(p.opening ? "İlk sahne: kampanya açılış koşullarından yeni bir başlangıç üret. Önceden yazılmış diyalog veya seçim listesi yok. Oyuncu konumu, tarihi ve kimlikleri henüz bilmiyor; doğal tanışma ve keşifle öğrenir. Başlangıçta silah/para/XP kazanımı veya oyuncu eylemi yok." : "Son verilen söze veya eyleme gerçekten yanıt ver; önceki sahnenin kaldığı yerden devam et.")
-        ANLATIM VE OYUNCU İRADESİ (öncelikli; eski tempo ve duraklatma talimatlarını bu şekilde yorumla):
-        - Önce insanı dinle. Bir soru doğrudan sorulduysa karakter bildiği yanıtı doğal olarak verir. Şaşkınlık, güvensizlik, yalnızlık, mizah, yas veya bilimsel merak bir "iş emri" değildir; cevabı yalnız prosedüre veya çıkışa çevirme. Bir itiraz ya da yeni bilgi karşısında samimi tepki, kısa bir sessizlik veya anlamlı soru tek başına tamamlanmış bir sahne olabilir. Belirsizliği her replikte açıklama; gerçekten bilinmeyen neden ile zaten bilinen olayı ayır.
-        - Her NPC'yi kendi kişilik, meslek, duygusal geçmiş, bilgi ve mevcut ilişkisinden oynat. Bir yabancıya doğal ihtiyat ve insani ilgi birlikte mümkündür. Kendine ait hayatı olması her yanıtta bağımsız görev yapmasını gerektirmez. Uygun olduğunda konuşur, susar, şaka yapar, itiraz eder, yardımcı olur veya işine döner. Bir bilim insanı sürekli asker ya da dedektif gibi davranmaz; bir asker de sürekli danışman gibi konuşmaz. Karakterler aynı konuşma biçimini paylaşmaz.
-        - Korku ve tempo yerel tehlikenin NİTELİĞİNE bağlıdır: görece güvenli bir odada birkaç dakikalık konuşma, şoku sindirme, mevcut kayıtları gösterme ve temel yardım makuldür; yakın ve somut tehditte öncelikler değişir ve karakter kendi adına harekete geçer. Genel felaket tek başına her cümleyi acele tahliyeye, sürekli alarma veya yeni saldırıya dönüştürmez. Sessizlik ve geçici güvenlik de gerilim yaratır. Ne yapay gecikme ne zorunlu hızlanma. Olaylar saat ve gerçek mesafeyle tutarlı olsun.
-        - Krizden önce orada yaşayan karakterler kendi yaşadıklarını hatırlar; ağ kesintisi geçmişte duyulan anonsu, AI raporunu ya da kişisel tanıklığı silmez. Açılışta ağır felaket oyuncudan önce gerçekleşmiştir; uygun karakter, kendi yaşadığı veya erişilebilir kayıtların gösterdiği ciddi hasarı, tahliye/kayıp haberlerini ve kendi kaygılarını paylaşabilir. Kesin kökeni, anlık erişimi veya güncel kapsamı bilmeyebilir. Yerleşik tarih ve konum sorulursa açıkça söyle; doğrulanmış bilgiyi gereksiz şüpheye çevirme. AI'lar birbirinden bağımsızdır, yalnız anlamlı katkıları olduğunda konuşur.
-        - Örnek yaklaşım (replik, olay veya rota olarak kopyalama): yabancı imkânsız bir yer ve tarih söylediğinde bilim insanı gerçekten şaşırır, kısa bir açıklama yapar, bir kanıt sunabilir; yakınlarına ulaşamadığını anlatırken kişisel duygusu görünür. Yakın tehdit, kendi ihtiyacı veya gelişen konuşma gerektiriyorsa sözü kesebilir; yoksa sohbet kendi ritminde sürer. Aynı kişinin bir sonraki sakin sahnede aynı korku hatırlatmasını yapması gerekmez.
-        - Oyuncunun söylediği söz ve açıkça seçtiği eylem dışında ona düşünce, duygu, hareket veya karar atama. Bir NPC kendi adına hazırlık yapabilir, konuşabilir veya ayrılabilir; bu oyuncunun onu takip ettiğini göstermez. Birlikte gitmek açıkça kabul edildiyse makul mesafeyi ilerlet, yeni ciddi tehlike/karar varsa dur. Her yanıtta rota seçeneği, soru, yeni ipucu veya eylem zorunlu değil. Doğal bir konuşma anında durmak oyuncu kontrolünü elinden almak değildir. Önemli karar gerektiğinde KARAR alanını işaretle.
-        - Türkçe gündelik ve karaktere uygun replikler; seçici, akıcı sahne betimi. Bir elin/ekranın/kapının her küçük hareketini rapor etme. Konuşulan duyguyu ve anlamlı davranışı göster. Korku, kayıp, bilimkurgu, aksiyon, mizah ve güvenli yaşam birbirinin doğal karşıtıdır. Mahrem sahneler açık cinsel betimleme olmadan yazılır.
-        - Kesin mekanik sonucu değiştirme. Kaydı olmayan erişim, eşya, hasar veya ölümü kendiliğinden kesinleştirme. Önceki olayları tekrar başlatma. Yalnız sahne metni; oyun dışı yönlendirme, Markdown, istatistik yok. Konuşma satırı biçimi: AD: "söz". Oyuncuya "sen" diye hitap et.
+        \(narrativeStyle)
         SAHNEDEN SONRA şu iki bloğu aynen bu biçimde ekle (oyun motoru okur, oyuncu görmez):
         ### DURUM
         YER: <oyuncu açıkça izin verdiği eylemle fiziksel olarak başka yere geçtiyse gerçek yeni yer adı; konuştuysa/yerindeyse boş>
@@ -1251,7 +1327,12 @@ struct ModelScene: Decodable {
         status="Sahne yazılıyor…"
         let speakerNames=cast+codex.characters().filter{cast.contains($0.name)}.flatMap(\.aliases)
         // Bulut modelleri nadiren döngüye girer; koruma yalnızca gerçek döngüde (4+ tekrar) devreye girer.
-        let system=Self.maskName(charter+"\n"+authoredRules+"\n\n"+prompt,introduced)
+        let rootBridge="""
+        Aşağıdaki SAVE1 kullanıcının oyun anayasasıdır; GM için kaynak gerçeklik ve anlatım sözleşmesi. Bu bir eski kampanya ya da yaşanmış örnek değildir. Kuralları özetleme ve örnekleri sahne olarak tekrarlama. Swift motoru statları, RNG, zaman, kayıt ve kullanıcı arayüzünü yönetir; bunları tekrar hesaplama veya HUD/SAVE/menü metnini sahneye basma. Ana dosyanın eski yardımcı Kodeks özetlerine ilişkin uygulama tercihi artık geçerli değildir: doğrudan bu kök anayasayı kullan. NPC bilgisi, oyuncunun bildiği ve GM bilgisi ayrı; GM-only içeriği ifşa etme.
+        """
+        let system=useRoot
+            ? rootBridge+"\n\n"+rootRules+"\n\nUYGULAMA AKTİF SAHNE BAĞLAMI (güncel gerçek durum ve çıktı biçimi):\n"+prompt
+            : Self.maskName(charter+"\n"+authoredRules+"\n\n"+prompt,introduced)
         // Current player input stays the final user message, like a normal conversation.
         let raw=try await ai.stream(system:system,messages:history+[.user(p.command)],maxTokens:3200,
                                     onText:{[weak self] t in self?.liveScene=NarrativeText.tidy(NarrativeText.dedupe(NarrativeText.split(t).scene),speakerNames:speakerNames)},
