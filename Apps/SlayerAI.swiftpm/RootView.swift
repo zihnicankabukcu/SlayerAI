@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import SlayerKit
 
 enum AssistantTheme {
@@ -39,6 +40,7 @@ struct RootView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var app: AppState
     @ObservedObject private var ai = AssistantAI.engine
+    @ObservedObject private var approvals = ApprovalCenter.shared
     @State private var columns: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
@@ -48,6 +50,10 @@ struct RootView: View {
             detail
         }
         .sheet(isPresented: $app.settingsOpen) { SettingsSheet() }
+        .background(
+            Color.clear.sheet(item: Binding(get: { approvals.current }, set: { _ in })) { request in
+                ApprovalSheet(request: request)
+            })
         .task {
             library.load()
             if app.route == nil {
@@ -299,6 +305,10 @@ struct SettingsSheet: View {
     @EnvironmentObject private var library: Library
     @AppStorage(ToolSettings.webKey) private var web = true
     @AppStorage(ToolSettings.filesKey) private var files = true
+    @AppStorage(ToolSettings.foldersKey) private var foldersOn = true
+    @ObservedObject private var approvals = ApprovalCenter.shared
+    @ObservedObject private var folderStore = FolderStore.shared
+    @State private var pickingFolder = false
 
     var body: some View {
         NavigationStack {
@@ -307,14 +317,52 @@ struct SettingsSheet: View {
                 Section {
                     Toggle("Web araması ve sayfa okuma", isOn: $web)
                     Toggle("Dosyalar ve proje sohbetlerinde arama", isOn: $files)
+                    Toggle("Klasör okuma/yazma", isOn: $foldersOn)
                 } header: {
                     Text("Araçlar")
                 } footer: {
-                    Text("Açıkken asistan gerektiğinde kendisi arar, sayfa ve dosya okur. Her sohbetin araç çubuğundan da değiştirilebilir. Web araması DuckDuckGo üzerinden yapılır.")
+                    Text("Asistan her araç eylemi için önce sana sorar. Web araması DuckDuckGo üzerinden yapılır. Her sohbetin araç çubuğundan da değiştirilebilir.")
+                }
+                Section {
+                    ForEach(folderStore.folders) { f in
+                        Label(f.name, systemImage: "folder")
+                    }
+                    .onDelete { offsets in
+                        let ids = offsets.map { folderStore.folders[$0].id }
+                        ids.forEach { folderStore.remove($0) }
+                    }
+                    Button { pickingFolder = true } label: { Label("Klasör ekle", systemImage: "folder.badge.plus") }
+                    if !folderStore.error.isEmpty { Text(folderStore.error).font(.footnote).foregroundStyle(.orange) }
+                } header: {
+                    Text("Klasörler")
+                } footer: {
+                    Text("Yalnız burada eklediğin klasörlere erişilir. Okuma için her seferinde (ya da klasör başına \"hep\") izin sorulur; yazma her zaman sorulur.")
+                }
+                Section {
+                    if approvals.granted.isEmpty {
+                        Text("Kalıcı izin yok. Her eylemde sorulur.").foregroundStyle(.secondary)
+                    }
+                    ForEach(approvals.granted, id: \.self) { key in
+                        Text(ApprovalCenter.label(for: key))
+                    }
+                    .onDelete { offsets in
+                        let keys = offsets.map { approvals.granted[$0] }
+                        keys.forEach { approvals.revoke($0) }
+                    }
+                    if !approvals.granted.isEmpty {
+                        Button("Hepsini iptal et", role: .destructive) { approvals.revokeAll() }
+                    }
+                } header: {
+                    Text("Kalıcı izinler")
+                } footer: {
+                    Text("\"Hep izin ver\" yalnız o tek şeye uygulanır: bir alan adı, web araması ya da bir klasör. Tüm internete genel izin yoktur.")
                 }
                 if !library.loadError.isEmpty {
                     Section("Uyarı") { Text(library.loadError).foregroundStyle(.orange) }
                 }
+            }
+            .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
+                if case .success(let url) = result { folderStore.add(url) }
             }
             .navigationTitle("SLAYER AI · Ayarlar")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Bitti") { app.settingsOpen = false } } }

@@ -11,7 +11,9 @@ enum FileError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .tooBig(let n): return "\(n) çok büyük (en çok 20 MB)."
-        case .unsupported(let n): return "\(n) okunamayan bir dosya türü. Metin, kod, CSV, JSON, PDF ve görsel desteklenir."
+        case .unsupported(let n):
+            let ext = (n as NSString).pathExtension
+            return TextExtractor.hint(for: ext) ?? "\(n) okunamayan bir dosya türü. Metin, kod, CSV, JSON, PDF, Word (.docx), Excel (.xlsx) ve görsel desteklenir."
         case .unreadable(let n): return "\(n) okunamadı."
         }
     }
@@ -69,6 +71,14 @@ enum FileStore {
             try data.write(to: filesDir.appendingPathComponent(stored), options: .atomic)
             return Attachment(name: name, kind: .pdf, mime: "application/pdf", stored: stored, size: data.count)
         }
+        if ext == "docx" || ext == "xlsx" {
+            guard let text = ext == "docx" ? Office.docxText(data) : Office.xlsxText(data) else { throw FileError.unreadable(name) }
+            let bytes = Data(text.utf8)
+            let stored = id + ".txt"
+            try bytes.write(to: filesDir.appendingPathComponent(stored), options: .atomic)
+            return Attachment(name: name, kind: .text, mime: "text/plain", stored: stored, size: bytes.count)
+        }
+        if TextExtractor.unreadable.contains(ext) { throw FileError.unsupported(name) }
         // Bilinen metin uzantıları ya da içeriği metin olan her şey.
         guard textExtensions.contains(ext) || decode(data) != nil else { throw FileError.unsupported(name) }
         guard decode(data) != nil else { throw FileError.unreadable(name) }

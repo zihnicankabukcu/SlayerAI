@@ -6,13 +6,16 @@ import SlayerKit
 struct ToolSettings {
     static let webKey = "tool.web"
     static let filesKey = "tool.files"
+    static let foldersKey = "tool.folders"
     var web: Bool
     var files: Bool
+    var folders: Bool
 
     static var current: ToolSettings {
         let d = UserDefaults.standard
         return ToolSettings(web: d.object(forKey: webKey) as? Bool ?? true,
-                            files: d.object(forKey: filesKey) as? Bool ?? true)
+                            files: d.object(forKey: filesKey) as? Bool ?? true,
+                            folders: d.object(forKey: foldersKey) as? Bool ?? true)
     }
 }
 
@@ -24,13 +27,14 @@ struct ScopedFile {
 struct ToolContext {
     var files: [ScopedFile]
     var chats: [Conversation]  // aynı projedeki diğer sohbetler (proje dışı sohbette boş)
+    var folders: [FolderRef] = []
 }
 
 /// Asistanın çağırabildiği araçlar. Hepsi cihazda çalışır; sonuçlar modele metin olarak geri verilir.
 enum AssistantTools {
     private static let emptySchema = #"{"type":"object","properties":{}}"#
 
-    static func definitions(settings: ToolSettings, hasFiles: Bool, inProject: Bool) -> [AITool] {
+    static func definitions(settings: ToolSettings, hasFiles: Bool, inProject: Bool, folders: [String]) -> [AITool] {
         var tools = [AITool(name: "current_datetime", description: "Şu anki yerel tarih, saat ve saat dilimi.", schema: emptySchema)]
         if settings.web {
             tools.append(AITool(
@@ -60,6 +64,21 @@ enum AssistantTools {
                     schema: #"{"type":"object","properties":{"query":{"type":"string","description":"Aranacak kelimeler"}},"required":["query"]}"#))
             }
         }
+        if settings.folders && !folders.isEmpty {
+            let names = folders.joined(separator: ", ")
+            tools.append(AITool(
+                name: "list_folder",
+                description: "Kullanıcının izin verdiği klasörlerden birinin içeriğini listeler. Klasörler: \(names).",
+                schema: #"{"type":"object","properties":{"folder":{"type":"string","description":"Klasör adı"},"path":{"type":"string","description":"Klasör içi alt yol (boş = kök)"}},"required":["folder"]}"#))
+            tools.append(AITool(
+                name: "read_folder_file",
+                description: "İzinli bir klasördeki dosyanın metnini okur (metin, kod, CSV, JSON, PDF, .docx, .xlsx). Numbers/Pages dosyaları okunamaz; kullanıcı dışa aktarmalı. Uzun dosyalarda offset ile devam et.",
+                schema: #"{"type":"object","properties":{"folder":{"type":"string"},"path":{"type":"string","description":"Klasör içi dosya yolu"},"offset":{"type":"integer"}},"required":["folder","path"]}"#))
+            tools.append(AITool(
+                name: "write_folder_file",
+                description: "İzinli bir klasöre metin dosyası yazar (.txt, .md, .csv, .json …). Her yazma için kullanıcıdan ayrıca onay istenir. Tablo için .csv yaz; Numbers ve Excel açabilir. Var olan dosyanın üzerine yazmak için overwrite=true gerekir.",
+                schema: #"{"type":"object","properties":{"folder":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"},"overwrite":{"type":"boolean"}},"required":["folder","path","content"]}"#))
+        }
         return tools
     }
 
@@ -71,6 +90,9 @@ enum AssistantTools {
         case "list_files": return ("Dosya listesi", "list.bullet")
         case "search_chats": return ("Sohbet arama", "text.magnifyingglass")
         case "current_datetime": return ("Tarih ve saat", "clock")
+        case "list_folder": return ("Klasör listesi", "folder")
+        case "read_folder_file": return ("Klasörden okuma", "doc.text.magnifyingglass")
+        case "write_folder_file": return ("Klasöre yazma", "square.and.pencil")
         default: return (name, "wrench.and.screwdriver")
         }
     }
@@ -81,7 +103,7 @@ enum AssistantTools {
 
     static func summary(_ call: AIToolCall) -> String {
         let a = arguments(call)
-        let v = (a["query"] ?? a["url"] ?? a["name"]) as? String ?? ""
+        let v = (a["query"] ?? a["url"] ?? a["name"] ?? a["path"] ?? a["folder"]) as? String ?? ""
         return String(v.prefix(80))
     }
 
@@ -105,8 +127,72 @@ enum AssistantTools {
         case "search_chats":
             guard let q = (a["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty else { return "HATA: query gerekli." }
             return searchChats(q, context: context)
+        case "list_folder", "read_folder_file", "write_folder_file":
+            guard let ref = folder(named: a["folder"] as? String, in: context) else {
+                return "HATA: Klasör bulunamadı. Mevcut klasörler: " + context.folders.map(\.name).joined(separator: ", ")
+            }
+            let path = (a["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            switch call.name {
+            case "list_folder": return FolderTools.list(ref, path: path)
+            case "read_folder_file":
+                guard !path.isEmpty else { return "HATA: path gerekli." }
+                return FolderTools.read(ref, path: path, offset: offset)
+            default:
+                guard !path.isEmpty, let content = a["content"] as? String else { return "HATA: path ve content gerekli." }
+                return FolderTools.write(ref, path: path, content: content, overwrite: a["overwrite"] as? Bool ?? false)
+            }
         default:
             return "HATA: Bilinmeyen araç: \(call.name)"
+        }
+    }
+
+    private static func folder(named name: String?, in context: ToolContext) -> FolderRef? {
+        let n = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if n.isEmpty { return context.folders.count == 1 ? context.folders.first : nil }
+        return context.folders.first { $0.name.lowercased() == n } ?? context.folders.first { $0.name.lowercased().contains(n) }
+    }
+
+    // MARK: İzin istekleri
+
+    /// Araç çalışmadan önce kullanıcıya gösterilecek izin isteği; izin gerektirmeyen araçta nil.
+    static func approval(for call: AIToolCall, chat: String, context: ToolContext) -> ApprovalRequest? {
+        let a = arguments(call)
+        switch call.name {
+        case "web_search":
+            let q = a["query"] as? String ?? ""
+            return ApprovalRequest(title: "Web'de arama yapılsın mı?", detail: "Sorgu: \(q)\n\nBu metin DuckDuckGo'ya gönderilir.",
+                                   chat: chat, icon: "magnifyingglass", alwaysKey: "web:search", alwaysLabel: "Web aramasına hep izin ver")
+        case "read_url":
+            let raw = a["url"] as? String ?? ""
+            let host = URL(string: raw)?.host?.lowercased() ?? ""
+            let site = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+            return ApprovalRequest(title: "Bu sayfa açılsın mı?", detail: raw, chat: chat, icon: "globe",
+                                   alwaysKey: site.isEmpty ? nil : "host:" + site, alwaysLabel: "\(site) için hep izin ver")
+        case "list_files", "read_file":
+            let n = a["name"] as? String ?? "tüm dosyalar"
+            return ApprovalRequest(title: "Sohbet/proje dosyası okunsun mu?", detail: n, chat: chat, icon: "doc.text",
+                                   alwaysKey: "files:read", alwaysLabel: "Dosya okumaya hep izin ver")
+        case "search_chats":
+            return ApprovalRequest(title: "Projedeki diğer sohbetlerde aranacak", detail: "Aranan: \(a["query"] as? String ?? "")", chat: chat,
+                                   icon: "text.magnifyingglass", alwaysKey: "chats:search", alwaysLabel: "Proje sohbetlerinde aramaya hep izin ver")
+        case "list_folder", "read_folder_file":
+            guard let ref = folder(named: a["folder"] as? String, in: context) else { return nil }
+            let path = a["path"] as? String ?? ""
+            return ApprovalRequest(title: call.name == "list_folder" ? "Klasör listelensin mi?" : "Klasörden dosya okunsun mu?",
+                                   detail: "\(ref.name)/\(path)", chat: chat, icon: "folder",
+                                   alwaysKey: "folder:read:" + ref.name, alwaysLabel: "\(ref.name) klasörünü okumaya hep izin ver")
+        case "write_folder_file":
+            guard let ref = folder(named: a["folder"] as? String, in: context) else { return nil }
+            let path = a["path"] as? String ?? ""
+            let content = a["content"] as? String ?? ""
+            let exists = FolderTools.exists(ref, path: path)
+            let overwrite = a["overwrite"] as? Bool ?? false
+            let note = exists ? (overwrite ? "⚠️ Mevcut dosyanın ÜZERİNE YAZILACAK." : "Dosya zaten var; yazılamayacak (overwrite yok).") : "Yeni dosya oluşturulacak."
+            return ApprovalRequest(title: "Klasöre dosya yazılsın mı?",
+                                   detail: "\(ref.name)/\(path)\n\(note)\n\n" + String(content.prefix(1200)) + (content.count > 1200 ? "\n[…]" : ""),
+                                   chat: chat, icon: "square.and.pencil", alwaysKey: nil)
+        default:
+            return nil
         }
     }
 
@@ -187,7 +273,11 @@ enum AssistantTools {
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("tr-TR,tr;q=0.9,en;q=0.7", forHTTPHeaderField: "Accept-Language")
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let guardDelegate = RedirectGuard(host: host)
+            let (data, response) = try await URLSession.shared.data(for: req, delegate: guardDelegate)
+            if let blocked = guardDelegate.blockedTo {
+                return "HATA: Sayfa başka bir siteye yönlendiriyor (\(blocked.absoluteString)). Güvenlik için otomatik gidilmez; istersen bu adresi ayrıca read_url ile iste (yeni izin sorulur)."
+            }
             let http = response as? HTTPURLResponse
             if let code = http?.statusCode, code >= 400 { return "HATA: Sayfa \(code) döndürdü." }
             let body = data.prefix(6_000_000)
@@ -275,7 +365,7 @@ enum AssistantTools {
 
     // MARK: Yardımcılar
 
-    private static func slice(_ text: String, offset: Int, limit: Int, header: String) -> String {
+    static func slice(_ text: String, offset: Int, limit: Int, header: String) -> String {
         let total = text.count
         let start = min(max(0, offset), total)
         let s = text.index(text.startIndex, offsetBy: start)
@@ -330,5 +420,24 @@ enum AssistantTools {
                      "&hellip;": "…", "&laquo;": "«", "&raquo;": "»"]
         for (k, v) in named { s = s.replacingOccurrences(of: k, with: v) }
         return s.replacingOccurrences(of: "&amp;", with: "&")   // en son: "&amp;lt;" iki kez çözülmesin
+    }
+}
+
+
+/// Farklı siteye yönlendirmeyi engeller; hedef için ayrı izin gerekir. "www." farkı aynı site sayılır.
+final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let origin: String
+    private let lock = NSLock()
+    private var _blocked: URL?
+    var blockedTo: URL? { lock.lock(); defer { lock.unlock() }; return _blocked }
+
+    init(host: String) { origin = Self.base(host) }
+    private static func base(_ h: String) -> String { let l = h.lowercased(); return l.hasPrefix("www.") ? String(l.dropFirst(4)) : l }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        if let h = request.url?.host, Self.base(h) == origin { completionHandler(request); return }
+        lock.lock(); _blocked = request.url; lock.unlock()
+        completionHandler(nil)
     }
 }

@@ -24,6 +24,7 @@ private struct ChatBody: View {
     @ObservedObject private var ai = AssistantAI.engine
     @AppStorage(ToolSettings.webKey) private var webTools = true
     @AppStorage(ToolSettings.filesKey) private var fileTools = true
+    @AppStorage(ToolSettings.foldersKey) private var folderTools = true
 
     @State private var prompt = ""
     @State private var pending: [Attachment] = []
@@ -215,22 +216,23 @@ private struct ChatBody: View {
         Menu {
             Toggle(isOn: $webTools) { Label("Web araması ve sayfa okuma", systemImage: "globe") }
             Toggle(isOn: $fileTools) { Label("Dosyalar ve proje sohbetleri", systemImage: "doc.text.magnifyingglass") }
+            Toggle(isOn: $folderTools) { Label("Klasörler", systemImage: "folder") }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "wrench.and.screwdriver")
                 Text(toolsLabel).font(.footnote)
             }
-            .foregroundStyle(webTools || fileTools ? AssistantTheme.accent : AssistantTheme.dim)
+            .foregroundStyle(webTools || fileTools || folderTools ? AssistantTheme.accent : AssistantTheme.dim)
         }
         .disabled(runner.busy)
     }
 
     private var toolsLabel: String {
-        switch (webTools, fileTools) {
-        case (true, true): return "Araçlar"
-        case (true, false): return "Web"
-        case (false, true): return "Dosyalar"
-        case (false, false): return "Araç yok"
+        let n = [webTools, fileTools, folderTools].filter { $0 }.count
+        switch n {
+        case 0: return "Araç yok"
+        case 1: return webTools ? "Web" : (fileTools ? "Dosyalar" : "Klasörler")
+        default: return "Araçlar"
         }
     }
 
@@ -285,6 +287,7 @@ private struct MessageRow: View {
     var onRetry: () -> Void
     var onDelete: () -> Void
     @State private var copied = false
+    @ObservedObject private var speaker = Speaker.shared
 
     private var isUser: Bool { message.role == "USER" }
 
@@ -322,6 +325,12 @@ private struct MessageRow: View {
                 Task { try? await Task.sleep(nanoseconds: 1_500_000_000); copied = false }
             } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
                 .accessibilityLabel("Kopyala")
+            if !isUser {
+                Button { speaker.toggle(id: message.id, text: message.text) } label: {
+                    Image(systemName: speaker.speaking == message.id ? "stop.circle" : "speaker.wave.2")
+                }
+                .accessibilityLabel("Sesli oku")
+            }
             if isUser {
                 Button(action: onEdit) { Image(systemName: "pencil") }
                     .disabled(busy).accessibilityLabel("Düzenle")
