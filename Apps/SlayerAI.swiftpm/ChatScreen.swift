@@ -32,6 +32,7 @@ private struct ChatBody: View {
     @State private var importing = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var filesSheet = false
+    @State private var exportSheet = false
     @State private var mediaSheet = false
     @State private var notice = ""
 
@@ -56,6 +57,10 @@ private struct ChatBody: View {
                 }
                 .accessibilityLabel("Sohbet dosyaları")
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { exportSheet = true } label: { Image(systemName: "square.and.arrow.up") }
+                    .accessibilityLabel("Sohbeti dışa aktar")
+            }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
@@ -69,6 +74,16 @@ private struct ChatBody: View {
             }
         }
         .onChange(of: photoItems) { _, items in loadPhotos(items) }
+        .sheet(isPresented: $exportSheet) {
+            ArtifactExportSheet(initialName: "Sohbet", content: messages.map { m in
+                let date = m.date.map { ISO8601DateFormatter().string(from: $0) } ?? ""
+                let attachments = (m.attachments ?? []).map { "Ek: " + $0.name }.joined(separator: "\n")
+                return "## " + m.role + " · " + date + "\n\n" + m.text + "\n" + attachments
+            }.joined(separator: "\n\n"), onSave: { file in
+                library.update(conversationID) { $0.files.append(file) }
+                return library.conversation(conversationID)?.files.contains(where: { $0.id == file.id }) == true
+            })
+        }
         .sheet(isPresented: $filesSheet) { ChatFilesSheet(conversationID: conversationID) }
         .sheet(isPresented: $mediaSheet) { NavigationStack { MediaLibraryView(onAttach: { a in pending.append(a); mediaSheet = false }) } }
     }
@@ -294,6 +309,7 @@ private struct MessageRow: View {
     var onRetry: () -> Void
     var onDelete: () -> Void
     @State private var copied = false
+    @State private var exportSheet = false
     @ObservedObject private var speaker = Speaker.shared
 
     private var isUser: Bool { message.role == "USER" }
@@ -322,6 +338,7 @@ private struct MessageRow: View {
             }
             actions
         }
+        .sheet(isPresented: $exportSheet) { ArtifactExportSheet(initialName: "Mesaj", content: message.text) }
     }
 
     private var actions: some View {
@@ -347,6 +364,7 @@ private struct MessageRow: View {
                     .disabled(busy).accessibilityLabel("Yeniden üret")
             }
             Menu {
+                Button { exportSheet = true } label: { Label("Dışa aktar", systemImage: "square.and.arrow.up") }
                 Button(role: .destructive, action: onDelete) { Label("Mesajı sil", systemImage: "trash") }
             } label: { Image(systemName: "ellipsis") }
                 .disabled(busy)
@@ -401,7 +419,7 @@ struct AttachmentStrip: View {
                         Image(uiImage: image).resizable().scaledToFill()
                             .frame(width: 120, height: 120).clipShape(RoundedRectangle(cornerRadius: 10))
                     } else {
-                        AttachmentChip(attachment: a, onRemove: nil)
+                        FileRow(attachment: a)
                     }
                 }
             }
@@ -437,8 +455,11 @@ struct AttachmentChip: View {
 
 struct FileRow: View {
     let attachment: Attachment
+    var onSave: ((Attachment) -> Bool)? = nil
+    @State private var detail = false
 
     var body: some View {
+        Button { detail = true } label: {
         HStack(spacing: 10) {
             Image(systemName: attachment.kind == .pdf ? "doc.richtext" : attachment.kind == .image ? "photo" : "doc.text")
                 .foregroundStyle(AssistantTheme.accent)
@@ -446,7 +467,11 @@ struct FileRow: View {
                 Text(attachment.name).lineLimit(1)
                 Text(FileStore.sizeText(attachment.size)).font(.caption).foregroundStyle(.secondary)
             }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption)
         }
+        }.buttonStyle(.plain)
+        .sheet(isPresented: $detail) { ArtifactDetail(file: attachment, onSave: onSave) }
     }
 }
 
@@ -465,7 +490,11 @@ struct ChatFilesSheet: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(conversation?.files ?? []) { a in FileRow(attachment: a) }
+                    ForEach(conversation?.files ?? []) { a in FileRow(attachment: a, onSave: { file in
+                        guard !(library.conversation(conversationID)?.files.contains(where: { $0.name.lowercased() == file.name.lowercased() }) ?? true) else { return false }
+                        library.update(conversationID) { $0.files.append(file) }
+                        return library.conversation(conversationID)?.files.contains(where: { $0.id == file.id }) == true
+                    }) }
                         .onDelete { offsets in
                             let files = conversation?.files ?? []
                             let removed = offsets.map { files[$0] }

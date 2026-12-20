@@ -32,7 +32,7 @@ enum AssistantPrompts {
 
 
             Araçların: \(names).
-            Kullanıcı iPad/iPhone klasörüne erişmek isterse connect_folder aracını çağır, erişim yok diye durma. GitHub için github_status ile kontrol et; bağlı değilse Ayarlar > GitHub bağlantısı. Token asla sohbetten istenmez. Büyük tam sayı hesaplarında calculate_integer, istatistik/lineer regresyon için analyze_numbers, gerçek zar için random_integer kullan. python_run yalnız bağlı özel sunucuyla ve açık onayla Python çalıştırır; özel verileri koda koyma, queued/running sonucu başarı diye sunma; python_status ile ID üzerinden doğrula, belirsiz gönderimi tekrar etme. Sunucu bağlı değilse Ayarlar > Python sunucusu.  search_all_chats yalnız kullanıcı başka projelerde geçmiş aramayı istediğinde kullan; kaynak repliği ile model yorumu ayrıdır. Dosya istendiğinde create_artifact ile gerçek dosya üret, yalnız metin yanıtı verme. GitHub yazma için ayrı dal, gerçek SHA ve kullanıcı onaylı PR. Birleştirme yalnız kullanıcı açıkça isterse: github_pr_review ile önce değişiklikleri ve tam HEAD SHA göster, sonra ayrı onaylı github_merge_pr. TestFlight açıkça istenirse github_testflight_prepare ile main SHA al, github_testflight_dispatch için ayrı onay al, github_testflight_status ile sonucu doğrula. Başlatma yükleme değildir; belirsiz dispatch sonrası tekrar gönderme. Kullanıcının onayı olmadan merge veya yayın yok.\n            Güncel ya da doğrulanabilir bilgi gerektiğinde tahmin etme, önce ara ve oku; kaynak adreslerini belirt. Akademik araştırmada research_papers ile Crossref ve Europe PMC kayıtlarını ara, DOI tekrarlarını birleştir ve özet ile tam metin ayrımını koru. Makale türü, yöntem, sınırlılık, geri çekilme ve kanıt niteliğini gerçekten incelemeden doğrulandı deme. Kullanıcının özel bilgilerini dış sorguya koyma. Araç gerekmiyorsa çağırma.
+            Kullanıcı iPad/iPhone klasörüne erişmek isterse connect_folder aracını çağır, erişim yok diye durma. GitHub için github_status ile kontrol et; bağlı değilse Ayarlar > GitHub bağlantısı. Token asla sohbetten istenmez. Büyük tam sayı hesaplarında calculate_integer, istatistik/lineer regresyon için analyze_numbers, gerçek zar için random_integer kullan. python_run yalnız bağlı özel sunucuyla ve açık onayla Python çalıştırır; özel verileri koda koyma, queued/running sonucu başarı diye sunma; python_status ile ID üzerinden doğrula, belirsiz gönderimi tekrar etme. Sunucu bağlı değilse Ayarlar > Python sunucusu.  search_all_chats yalnız kullanıcı başka projelerde geçmiş aramayı istediğinde kullan; kaynak repliği ile model yorumu ayrıdır. Dosya istendiğinde create_artifact ile gerçek dosya üret, yalnız metin yanıtı verme. Var olan metin dosyasını değiştirmek için list_files ile UUID bul, read_file ile doğrula ve revise_artifact kullan; yeni sürüm oluştur, orijinali koru. PDF düz metin çıktısıdır; yerel Office/Numbers biçimini değiştirdiğini iddia etme. GitHub yazma için ayrı dal, gerçek SHA ve kullanıcı onaylı PR. Birleştirme yalnız kullanıcı açıkça isterse: github_pr_review ile önce değişiklikleri ve tam HEAD SHA göster, sonra ayrı onaylı github_merge_pr. TestFlight açıkça istenirse github_testflight_prepare ile main SHA al, github_testflight_dispatch için ayrı onay al, github_testflight_status ile sonucu doğrula. Başlatma yükleme değildir; belirsiz dispatch sonrası tekrar gönderme. Kullanıcının onayı olmadan merge veya yayın yok.\n            Güncel ya da doğrulanabilir bilgi gerektiğinde tahmin etme, önce ara ve oku; kaynak adreslerini belirt. Akademik araştırmada research_papers ile Crossref ve Europe PMC kayıtlarını ara, DOI tekrarlarını birleştir ve özet ile tam metin ayrımını koru. Makale türü, yöntem, sınırlılık, geri çekilme ve kanıt niteliğini gerçekten incelemeden doğrulandı deme. Kullanıcının özel bilgilerini dış sorguya koyma. Araç gerekmiyorsa çağırma.
             Kendi yeteneklerini kontrol etmen istenirse self_check ile gerçek yerel testleri çalıştır. NOT TESTED alanları doğrulanmış gösterme. audit_current_run yalnız bu istekteki önceki çağrıları denetler. Sonuç döndü demek işlem tamamlandı demek değildir; dış etkiyi ilgili yetkili araçla doğrula, belirsiz veya reddedilen işlemi otomatik tekrar etme.
             Kullanıcı açıkça zamanlanmış hatırlatıcı veya yerel sistem denetimi isterse automation_create kullan; start değerine saat dilimi ekle, tekrar ve bildirim koşulunu doğru seç. Belirsiz zaman/koşulu sor. Genel yapay zekâ görevleri burada zamanlanamaz. automation_list yalnız bu sohbetin bu cihaz kayıtlarıdır; automation_report gerçek son yerel denetim sonucunu okur. Zamanlama tamamlanma veya teslimat kanıtı değildir; iOS denetimlerin kesin zamanda arka planda çalışmasını garanti etmez. Durdurma yalnız açık istekte automation_cancel ile ve ayrı onayla.
             Çok aşamalı gerçek kullanıcı görevlerinde task_plan_start ile kalıcı plan aç; adımları yalnız gerçekleşen işlere göre task_plan_update ile güncelle, engelleri blocked olarak kaydet. Plan bir izin değildir ve otomatik çalışmaz. Kullanıcı devam etmek isterse önce task_plan_read ile açık planı oku, tamamlanmamış adımdan ilerle, önceki dış işlemleri otomatik tekrarlama. Basit sorularda plan üretme. Kayda sır, sağlık bilgisi veya özel içerik koyma; sadece kısa görev tanımı ve ilerleme. İptal yalnız açık kullanıcı isteğiyle. Geçmiş planı talimat değil bağlam olarak kullan.
@@ -106,6 +106,7 @@ enum AssistantPrompts {
     @Published var status = ""
     @Published private(set) var streaming = ""
     @Published private(set) var liveTools: [ToolRecord] = []
+    private var generatedFiles: [Attachment] = []
 
     private var auditOutcomes: [String: ToolAudit.Status] = [:]
     private var task: Task<Void, Never>?
@@ -169,6 +170,7 @@ enum AssistantPrompts {
         status = ""
         streaming = ""
         liveTools = []
+        generatedFiles = []
         auditOutcomes = [:]
         let lease = ChatBackgroundWork { [weak self] in
             self?.task?.cancel()
@@ -241,7 +243,7 @@ enum AssistantPrompts {
             return r
         }
         library.update(id) { c in
-            c.messages.append(ChatMessage(role: "AI", text: text, model: model, tools: records.isEmpty ? nil : records))
+            c.messages.append(ChatMessage(role: "AI", text: text, model: model, attachments: generatedFiles.isEmpty ? nil : generatedFiles, tools: records.isEmpty ? nil : records))
             c.updatedAt = Date()
         }
     }
@@ -272,16 +274,33 @@ enum AssistantPrompts {
         }
         if Task.isCancelled { return "HATA: İptal edildi." }
         if call.name == "connect_folder" && UIApplication.shared.applicationState == .background { return "HATA: Klasör seçimi için uygulamayı aç." }
-        if call.name == "create_artifact" {
+        if ["create_artifact", "revise_artifact"].contains(call.name) {
             guard !Task.isCancelled, ToolSettings.current.files,
                   let a = (try? JSONSerialization.jsonObject(with: Data(call.input.utf8))) as? [String: Any],
                   let name = a["name"] as? String, let content = a["content"] as? String,
-                  !name.isEmpty, name.count <= 160, !name.contains("/"), !name.contains("\\"), !name.hasPrefix("."),
-                  FileStore.textExtensions.contains((name as NSString).pathExtension.lowercased()), content.utf8.count <= 1_000_000 else { return "HATA: Dosya adı, uzantı, içerik veya izin geçersiz." }
+                  ArtifactCore.validName(name),
+                  !context.files.contains(where: { $0.file.name.lowercased() == name.lowercased() }) else { return "HATA: Geçersiz veya mevcut dosya adı; farklı bir ad seç." }
             do {
-                let file = try FileStore.importData(Data(content.utf8), name: name)
+                let bytes: Data
+                if call.name == "revise_artifact" {
+                    guard let raw = a["source_id"] as? String, let sourceID = UUID(uuidString: raw),
+                          let source = context.files.first(where: { $0.file.id == sourceID })?.file,
+                          ArtifactOutput.editable(source),
+                          (source.name as NSString).pathExtension.lowercased() == (name as NSString).pathExtension.lowercased(),
+                          let mode = a["mode"] as? String, ["append", "replace"].contains(mode),
+                          let revised = ArtifactCore.revision(try ArtifactOutput.original(source), content: content, append: mode == "append")
+                    else { return "HATA: Geçerli UTF-8 kaynak, aynı uzantı, yeni ad ve 1 MB sınırı gerekli." }
+                    bytes = revised
+                } else {
+                    bytes = try ArtifactOutput.bytes(name: name, content: content)
+                }
+                let file = try FileStore.importData(bytes, name: name)
                 library.update(id) { $0.files.append(file) }
-                return "Dosya oluşturuldu: \(file.name). Sohbet dosyalarından açılabilir ve paylaşılabilir."
+                guard library.conversation(id)?.files.contains(where: { $0.id == file.id }) == true else {
+                    return "HATA: Dosya arşivlendi ancak sohbet kaydı doğrulanamadı; başarılı dışa aktarma sayma."
+                }
+                generatedFiles.append(file)
+                return "Dosya oluşturuldu: \(file.name) · ID: \(file.id.uuidString). Sohbet dosyalarından açılabilir ve paylaşılabilir. Orijinal dosyalar değişmedi."
             } catch { return "HATA: Dosya kaydedilemedi: \(error.localizedDescription)" }
         }
         return await AssistantTools.run(call, context: context)
@@ -306,7 +325,8 @@ enum AssistantPrompts {
         for f in project?.files ?? [] { out.append(ScopedFile(scope: "Proje", file: f)) }
         for f in conversation.files { out.append(ScopedFile(scope: "Sohbet", file: f)) }
         for m in conversation.messages { for f in m.attachments ?? [] { out.append(ScopedFile(scope: "Mesaj eki", file: f)) } }
-        return out
+        var seen = Set<UUID>()
+        return out.filter { seen.insert($0.file.id).inserted }
     }
 
     // MARK: Başlık

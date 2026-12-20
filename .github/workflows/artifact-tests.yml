@@ -1,0 +1,17 @@
+name: Artifact fixtures
+on:
+  push:
+    paths:
+      - 'Apps/SlayerAI.swiftpm/ArtifactCore.swift'
+      - 'Tests/ArtifactFixtures.swift'
+      - '.github/workflows/artifact-tests.yml'
+  workflow_dispatch:
+jobs:
+  fixtures:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test filenames and exact revisions
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/ArtifactCore.swift Tests/ArtifactFixtures.swift -o /tmp/artifact-fixtures
+          /tmp/artifact-fixtures

@@ -48,7 +48,7 @@ enum AssistantTools {
         tools += TaskJournal.definitions
         if settings.web { tools.append(ResearchTools.definition) }
         if RunnerConnection.config != nil { tools += RunnerTools.definitions }
-        tools += LocalAgentTools.definitions.filter { settings.files || $0.name != "create_artifact" }
+        tools += LocalAgentTools.definitions.filter { settings.files || !["create_artifact", "revise_artifact"].contains($0.name) }
         if GitHubConnection.enabled { tools += GitHubTools.definitions }
         if MemoryStore.enabled {
             tools.append(AITool(name: "memory_search", description: "Kendi iCloud hafızandaki güncel kayıtları ara. Boş query son kayıtları gösterir; category ile sınırlayabilir, offset ile devam edebilirsin. Kategori all tümü demektir. İzin gerekmez.",
@@ -123,6 +123,7 @@ enum AssistantTools {
         case "analyze_numbers": return ("İstatistik / regresyon", "chart.xyaxis.line")
         case "random_integer": return ("Gerçek RNG", "dice")
         case "create_artifact": return ("Dosya üretimi", "doc.badge.plus")
+        case "revise_artifact": return ("Dosya yeni sürümü", "doc.badge.ellipsis")
         case let n where n.hasPrefix("github_"): return ("GitHub · " + String(n.dropFirst(7)), "chevron.left.forwardslash.chevron.right")
         case "research_papers": return ("Akademik araştırma", "books.vertical")
         case let n where n.hasPrefix("task_plan_"): return ("Görev planı", "checklist")
@@ -430,17 +431,17 @@ enum AssistantTools {
         return context.files.map { s in
             let kind: String
             switch s.file.kind { case .image: kind = "görsel"; case .pdf: kind = "PDF"; case .text: kind = "metin"; case .video: kind = "video"; case .audio: kind = "ses" }
-            return "- \(s.file.name) · \(kind) · \(FileStore.sizeText(s.file.size)) · \(s.scope)"
+            return "- \(s.file.name) · \(kind) · \(FileStore.sizeText(s.file.size)) · \(s.scope) · ID: \(s.file.id.uuidString)"
         }.joined(separator: "\n")
     }
 
     private static func readFile(_ name: String, offset: Int, context: ToolContext) -> String {
         let lower = name.lowercased()
-        var found = context.files.filter { $0.file.name.lowercased() == lower }
+        var found = context.files.filter { $0.file.id.uuidString.lowercased() == lower || $0.file.name.lowercased() == lower }
         if found.isEmpty { found = context.files.filter { $0.file.name.lowercased().contains(lower) } }
         guard let first = found.first else { return "HATA: \"\(name)\" adlı dosya yok. list_files ile adları gör." }
-        if Set(found.map { $0.file.id }).count > 1 && found.map({ $0.file.name }).allSatisfy({ $0 != name }) {
-            return "HATA: Birden fazla eşleşme var: " + found.map { $0.file.name }.joined(separator: ", ")
+        if Set(found.map { $0.file.id }).count > 1 {
+            return "HATA: Birden fazla eşleşme var; ID ile seç: " + found.map { $0.file.name + " " + $0.file.id.uuidString }.joined(separator: ", ")
         }
         let file = first.file
         if file.kind == .image || file.kind == .video || file.kind == .audio { return MediaArchive.read(file.id) }
