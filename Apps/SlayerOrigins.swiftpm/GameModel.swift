@@ -726,10 +726,11 @@ struct ModelScene: Decodable {
             for c in parallel { command += "\nPARALLEL REQUEST: \(c.title) / \(c.person) / \(c.minutes) dk / \(draft.dialogues[c.id.uuidString] ?? "")" }
             if !draft.customOperation.isEmpty {command += "\nCUSTOM PARALLEL: \(draft.customOperation)"}
             if !draft.free.isEmpty && ordered.isEmpty {
-                let question=RPGCodex.norm(draft.free).trimmingCharacters(in:.whitespacesAndNewlines)
-                let briefQuestion=question.count<220 && (["neredeyim","ne oluyor","burasi neresi","hangi yil","kimsiniz","ne oldu","hanimefendi","beyefendi","merhaba","mars mi","ne marsi","hangi gezegen","gercekten"].contains{question.hasPrefix($0)} || draft.free.hasSuffix("?")) && !["saldir","ates et","vur","kos","kapıyı ac","kapiyi ac"].contains{question.contains($0)}
-                command += briefQuestion ? "\nDIALOGUE: SAHNE [sesli]: \(draft.free)" : "\nFREE ACTION: \(draft.free)"
-                duration += briefQuestion ? 1 : draft.freeMinutes
+                let spoken = Self.isBriefSpeech(draft.free)
+                command += spoken ? "\nDIALOGUE: SAHNE [sesli]: \(draft.free)" : "\nFREE ACTION: \(draft.free)"
+                // Ordinary exchanges use the smallest available clock unit. Physical actions
+                // and deliberate waits retain the player-selected duration.
+                duration += spoken ? 1 : draft.freeMinutes
             }
             let contract=draft.contract.flatMap{id in s.contracts?.first{$0.id==id && $0.status=="ACCEPTED"}}
             if draft.contract != nil && contract == nil {throw RPGError.message("Sözleşme artık aktif değil.")}
@@ -982,8 +983,17 @@ struct ModelScene: Decodable {
                     next.note("SUMMARY","DAY \(next.day) \(RPGState.time(s.minute)) · "+String(answer.memory.prefix(300)))
                 }
                 if answer.notes.contains(where:{$0.category.uppercased() == "DECISION REQUIRED"}) || answer.combatActive {next.autonomousFlow=false}
-                if let discovered=answer.discoveredLocation, !discovered.isEmpty {next.revealedLocation=String(discovered.prefix(180))}
-                else if next.location != s.location, s.revealedLocation != nil {next.revealedLocation=nil}
+                if next.location != s.location {
+                    // A known previous room cannot remain the current room after a move.
+                    if let discovered=answer.discoveredLocation, !discovered.isEmpty,
+                       RPGCodex.norm(discovered) != RPGCodex.norm(s.revealedLocation ?? s.location) {
+                        next.revealedLocation=String(discovered.prefix(180))
+                    } else {
+                        next.revealedLocation=nil
+                    }
+                } else if let discovered=answer.discoveredLocation, !discovered.isEmpty {
+                    next.revealedLocation=String(discovered.prefix(180))
+                }
                 if answer.discoveredDate {next.revealedDate=true}
                 next.opened=true
                 next.combat = pending.opening ? false : !next.hostiles.isEmpty
@@ -1111,8 +1121,8 @@ struct ModelScene: Decodable {
         let related=matching.filter{w in !recentWitnesses.contains(where:{$0.actor==w.actor && $0.minute==w.minute && $0.text==w.text})}+recentWitnesses
         let summaries=s.notes.filter{$0.category=="SUMMARY"}.suffix(10).map{"- "+$0.text}.joined(separator:"\n")
         let witnessContext=related.map{"\($0.actor) yalnız kendi tanıklığı: \($0.text)"}.joined(separator:"\n")
-        let initiatives=(p.initiatives ?? []).map{"\($0.actorName): \($0.activity) Sonuç: \($0.value >= $0.threshold ? "başarılı; erişim dahilinde somut adım" : "sonuçsuz; mevcut sınırı dürüstçe anlat")"}.joined(separator:"\n")
-        let actorContext=(s.actors ?? []).filter{cast.contains($0.name) && $0.state=="ACTIVE"}.map{"\($0.name): gündem \($0.agenda); sınır \($0.boundary); son durum \($0.activity)"}.joined(separator:"\n")
+        let initiatives=(p.initiatives ?? []).map{"\($0.actorName): planlı girişim için motor sonucu \($0.value >= $0.threshold ? "olumlu" : "olumsuz"); \($0.activity)"}.joined(separator:"\n")
+        let actorContext=(s.actors ?? []).filter{cast.contains($0.name) && $0.state=="ACTIVE"}.map{"\($0.name): gündem \($0.agenda); sınır \($0.boundary)"}.joined(separator:"\n")
         let jobContext=((s.jobs ?? [])+(p.jobs ?? [])).map{"\($0.actor): \($0.title) / \($0.status) / hedef zaman \($0.due)"}.suffix(12).joined(separator:"\n")
         let inventory=s.inventory.isEmpty ? "yok" : s.inventory.sorted{$0.key<$1.key}.map{"\($0.key) ×\($0.value)"}.joined(separator:", ")
         let chronology=s.day<=3 ? (s.scenarioOpening ?? codex.openingContext()) : ""
@@ -1170,7 +1180,7 @@ struct ModelScene: Decodable {
         let disclosed=(pastActions.suffix(20)+[p.command]).map{"- "+String($0.prefix(500))}.joined(separator:"\n")
         let introduced=(pastActions+[p.command]).contains{let t=RPGCodex.norm($0);return t.contains("zihnican") || t.contains("kabukcu") || t.contains("kabukçu")}
         let charter="""
-        Sen bağımsız, karanlık bilimkurgu RPG'sinin canlı oyun yöneticisisin. Türkçe, doğal ve sürükleyici sahneler yaz. Karakterler ayrı insanlar; dünya oyuncu için beklemez. Korku, çatışma, kayıp, merak ve güvenli anlar olayların gerçek sonucudur, zorunlu kota değildir.
+        Sen Türkçe interaktif bilimkurgu RPG anlatıcısısın. İyi bir insan yönetmenin oynattığı rol yapma sohbeti gibi yaz: sahici karakterler, anlamlı konuşmalar, olaydan doğan atmosfer. Oynanan an başlı başına değerlidir; bir sonraki kilometre taşına yetişmek amaç değildir. Geçmiş sahneler olay hafızasıdır, anlatım kalıbı veya tekrar edilmesi gereken davranış örneği değildir.
         """
         let authoredRules=codex.text("Anlatici.txt",limit:3500).nilIfEmpty ?? CodexSeeds.narrator
         let prompt=Self.maskName("""
@@ -1179,16 +1189,17 @@ struct ModelScene: Decodable {
 
         DÜNYA (GM bilgisi; oyuncuya toplu ifşa etme, fakat NPC'nin kendi geçmişinden ve eriştiği kaynaklardan bildiği kısmı doğal biçimde aktar):
         \(s.scenarioWorld ?? codex.text("Dunya.txt",limit:1800))
-        \(chronology.isEmpty ? "" : "\nKampanya başlangıç koşulları ve giriş kısıtları; yaşanmış sahneler tekrar edilmez:\n"+chronology+"\n")
+        \(chronology.isEmpty ? "" : "\nKampanyanın arka planı ve karşılaşma sırası yalnız süreklilik/erken giriş sınırıdır. Bir yapılacaklar listesi, süre hedefi veya oyuncuyu sıradaki olaya itme emri DEĞİLDİR.\n"+chronology+"\n")
         SAHNEDEKİ KARAKTERLER:
         \(codex.context(for:cast,campaign:s.campaignID).nilIfEmpty ?? cast.joined(separator:", "))
         \(actorContext)
-        MOTORUN BAĞIMSIZ NPC NİYETLERİ: \(initiatives)\n        Bu niyetler oyuncunun emri değildir. Sonuçları yalnız doğrulanmış çevre/erişim içinde uygula; gerekli araç yoksa gerekçeyi ve alternatif planı belirt. Oyuncuya görev dayatma.\n
+        \(initiatives.isEmpty ? "" : "ARKA PLAN MEKANİK KONTROLÜ (konuşma konusu veya zorunlu sahne eylemi değildir; yalnız gerçekten girişilen ilgili işte kullan, gerçekleşmediyse anlatma):\n"+initiatives)
+
         DURUM: Gün \(s.day), saat \(RPGState.time(s.minute)), \(s.location). Oyuncu HP \(s.hp)/\(s.maxHP)\(s.combat ? ", ÇATIŞMA SÜRÜYOR":""). Envanter: \(inventory). Görünen düşmanlar: \(s.hostiles.isEmpty ? "yok":s.hostiles.joined(separator:", ")).
         \(summaries.isEmpty ? "" : "SON OLAYLAR:\n"+summaries)
         KAMPANYANIN CANLI DURUMU (GM özel): \(sectorOverview). Son dünya olayları: \(lastWorldEvents).
         Bunlar genel arka plan, oyuncu için yerel saldırı emri veya bilinen kayıp istatistiği değildir. Mevcut konuşmadaki yerel gerçeklik ve tanık bilgisi esas.
-        ÖNCEKİ SAHNEDEN SÜREN BASKI VE NPC GÜNDEMLERİ: \(s.scenePriorities ?? "Henüz ayrı kayıt yok; önceki sahnelerden ve dünyadan çıkar.")
+        SAHNENİN SÜREN DURUMU (hatırlatma, tekrar edilecek görev listesi değil): \(s.scenePriorities ?? "Henüz ayrı kayıt yok; önceki sahnelerden ve dünyadan çıkar.")
         Geçmiş diyaloglar ayrı sohbet mesajlarındadır; yeniden yazma.
         \(dice.isEmpty ? "" : "DÜNYA EĞİLİMİ (arka planda hissettir, sayı söyleme):\n"+dice)
 
@@ -1206,27 +1217,29 @@ struct ModelScene: Decodable {
         BİLGİ SINIRI: NPC'ler oyuncu hakkında YALNIZCA yukarıdaki listede oyuncunun kendi ağzıyla söylediklerini ve kendi gözleriyle gördüklerini bilir. Adını, mesleğini, yaşını, nereden geldiğini oyuncu söylemediyse BİLMEZLER; tahmin etseler bile "sanırım", "galiba" diye konuşur, ona "sen" ya da "yabancı" derler. \(introduced ? "" : "Oyuncu adını henüz kimseye SÖYLEMEDİ; hiçbir NPC onun adını kullanamaz.")
 
         TANIK HAFIZASI (yalnız adı belirtilen aktör bilir): \(witnessContext)\n        BAĞIMSIZ GÖREVLER (kayıtlı durum; rıza/sonuç uydurma): \(jobContext)\n
-        Bu tur motorun ayırdığı süre: \(p.minutes) dakika. Son kullanıcı mesajı bu turun girdisidir.
+        Bu tur motorun ayırdığı süre: \(p.minutes) dakika; bu süreyi doldurmak için ek olay üretme. Son kullanıcı mesajı bu turun girdisidir. FREE ACTION etiketi bir görev zorunluluğu değil, oyuncunun kendi sözü veya eylemi olabilir; niyetini Türkçe bağlamdan anla.
 
         GÖREV: Oyun dünyasının canlı, edebi sahnesini yaz. \(p.opening ? "İlk sahne: kampanya açılış koşullarından yeni bir başlangıç üret. Önceden yazılmış diyalog veya seçim listesi yok. Oyuncu konumu, tarihi ve kimlikleri henüz bilmiyor; doğal tanışma ve keşifle öğrenir. Başlangıçta silah/para/XP kazanımı veya oyuncu eylemi yok." : "Son verilen söze veya eyleme gerçekten yanıt ver; önceki sahnenin kaldığı yerden devam et.")
-        TEMPO: Sahne gerektiği kadar uzun veya kısa olabilir. Diyalog, şaşkınlık, sessizlik, araştırma, güvenli yaşam ve çatışma kendi doğal ritminde ilerler; her yanıtta tehlike, ilerleme, yeni ipucu ya da menü zorunlu değil. Kısa konuşmayı on beş dakikalık göreve dönüştürme. Başarılı geçişi yeniden engelleme; tekrar aynı kapı/terminal/koridor etrafında dolaşma. Büyük olaylar ve kayıplar yeterli anlatı alanı bulsun.
-        TON: Karanlık bilimkurgu, korku, aksiyon, dram ve gerçek sonuçlar. Felaketin fiziksel ve insani izleri, cesetler, kan, yaralılar, kayıp siviller, askerler ve çökmüş bölgeler nedenli olarak hissedilir. Ölüm ve kayıp dünyada gerçekten olabilir; kahramanlık veya oyuncu merkezli koruma yok. Ancak ölüm/gerilim kotası da yok: güvenli anlar, mizah, bilim, yas, dostluk ve karşılıklı rızaya dayalı romantizm doğal biçimde yer alabilir; mahrem sahneler açık cinsel betimleme olmadan anlatılır.
-        NPC İRADESİ VE KRİZ (öncelikli, eski dosyadaki duraklatma kurallarını bu anlamda uygula): Karakterin oyuncu gelmeden hemen önce ne yapıyor olduğunu, kendi amacını ve şu anki tehlikeye göre neyi önceliklendireceğini düşün. Oyuncu yabancıysa doğal olarak şaşırır fakat kendi krizini unutmaz. Aktif tahliye, ağır hasar, kayıp haberleri veya bilinen saldırı varsa güvenlik, yakınları, yaralılar, iş arkadaşları ve sığınak arayışı bilimsel meraktan önce gelir. NPC doğrudan bildiği önceki anonsları, tanıklıkları ve AI raporlarını gerektiğinde açıkça paylaşır; yalnız felaketin nedeni, güncel kapsamı ve gerçekten bilinmeyen ayrıntılar belirsiz kalır. Birkaç anlık soruyu cevaplayabilir ama sonsuz sorgu yapmaz. Konuşurken kendi işini sürdürür, diğer NPC'lerle konuşur, tehlikeye göre acele eder, karar verir ve kendi adına hareket eder. Oyuncu yalnız kendi karakterini yönetir; NPC'nin kendi eşyasını toplaması, yardım istemesi, hazırlık yapması, yerel güvenliğe yönelmesi veya ayrılması için oyuncu onayı ya da 30 dakikalık mekanik kontrol gerekmez. Bir çıkış bilinmiyorsa mevcut korunmayı, haberleşmeyi veya alternatifleri değerlendirir. NPC'nin hareketi oyuncunun onu takip ettiği anlamına gelmez. Riskli mekanik sonucu, erişimi, eşyayı, hasarı veya ölümü kendiliğinden kesinleştirme; yeni görülebilir çevre/varlıkları kurgu ve süreye uygun tanıt.
-        ÜSLUP: Sanki devam eden bir roman/rol yapma sohbeti yazıyorsun, görev raporu değil. İlk olarak son sözü gerçekten duy ve insanca cevapla, sonra sahnenin kendi neden-sonuç ritmini sürdür. Tehlike aktifken korku yalnız titreyen parmak/metal sesi değildir: gerçek kişisel kaygılar, terk edilmiş insanlar, alınan kararlar, konuşmanın kesilmesi, cesetler ve kayıp haberleri bağlama uygun biçimde görünür. Gerilim önceden yaşanmış felaketin sonuçlarından doğsun; her yanıtta yeni saldırı yok. Tehlike yokken olağan insan gibi konuş. Gerektiğinde yalın, kısa, duygulu repliklerle ve karakterler arası doğal konuşmayla ilerle; sürekli kamera, grafik, kapı, belirsizlik ve aynı soru etrafında dönme. Sırf oyuncuyu yönlendirmemek adına karakteri edilgenleştirme, sırf korku için de onu zorla bir rotaya sokma.
-        KARAKTERLER: Yalnız gerçekten ilgili kişiler konuşsun; konuşmacı sayısını yapay olarak kısıtlama. Her karakter kendi sesiyle konuşsun, mantıklı ve tutarlı cümleler kursun. Yer adlarını kişi adlarıyla karıştırma (Prometheus Prime bir şehir/kolonidir, kimsenin adı değildir).
-        Oyuncuya "sen" diye hitap et. Kendi seçmediği söz, düşünce, duygu veya eylem yazma. Bir NPC sorusu otomatik durma koşulu değildir; NPC kendi gündemini sürdürebilir. Yalnız oyuncunun gerçekten yeni ve önemli bir kararına gelince dur. Sıkışan konuşmada önceki cevabı yeniden sorgulamak yerine mevcut bilgiyi kullan.
-        KESİN KURALLAR: Sadece sahnenin kendisini yaz. Oyuncuya oyun dışı soru sorma ("ne yapacaksın?" yok). Markdown kullanma: ** yok, --- yok, başlık yok. Konuşma satırı biçimi tam olarak: ELARA: "söz". Bilmediğin dünya bilgisini (tarih, yıl, olay) uydurma; ancak NPC'nin kendi dünyasına ilişkin yerleşik ve erişilebilir bilgiyi oyuncunun henüz keşfetmemiş olması nedeniyle saklama; bunu uygun karakter aracılığıyla doğal biçimde keşfettir.
+        ANLATIM VE OYUNCU İRADESİ (öncelikli; eski tempo ve duraklatma talimatlarını bu şekilde yorumla):
+        - Önce insanı dinle. Bir soru doğrudan sorulduysa karakter bildiği yanıtı doğal olarak verir. Şaşkınlık, güvensizlik, yalnızlık, mizah, yas veya bilimsel merak bir "iş emri" değildir; cevabı yalnız prosedüre veya çıkışa çevirme. Bir itiraz ya da yeni bilgi karşısında samimi tepki, kısa bir sessizlik veya anlamlı soru tek başına tamamlanmış bir sahne olabilir. Belirsizliği her replikte açıklama; gerçekten bilinmeyen neden ile zaten bilinen olayı ayır.
+        - Her NPC'yi kendi kişilik, meslek, duygusal geçmiş, bilgi ve mevcut ilişkisinden oynat. Bir yabancıya doğal ihtiyat ve insani ilgi birlikte mümkündür. Kendine ait hayatı olması her yanıtta bağımsız görev yapmasını gerektirmez. Uygun olduğunda konuşur, susar, şaka yapar, itiraz eder, yardımcı olur veya işine döner. Bir bilim insanı sürekli asker ya da dedektif gibi davranmaz; bir asker de sürekli danışman gibi konuşmaz. Karakterler aynı konuşma biçimini paylaşmaz.
+        - Korku ve tempo yerel tehlikenin NİTELİĞİNE bağlıdır: görece güvenli bir odada birkaç dakikalık konuşma, şoku sindirme, mevcut kayıtları gösterme ve temel yardım makuldür; yakın ve somut tehditte öncelikler değişir ve karakter kendi adına harekete geçer. Genel felaket tek başına her cümleyi acele tahliyeye, sürekli alarma veya yeni saldırıya dönüştürmez. Sessizlik ve geçici güvenlik de gerilim yaratır. Ne yapay gecikme ne zorunlu hızlanma. Olaylar saat ve gerçek mesafeyle tutarlı olsun.
+        - Krizden önce orada yaşayan karakterler kendi yaşadıklarını hatırlar; ağ kesintisi geçmişte duyulan anonsu, AI raporunu ya da kişisel tanıklığı silmez. Açılışta ağır felaket oyuncudan önce gerçekleşmiştir; uygun karakter, kendi yaşadığı veya erişilebilir kayıtların gösterdiği ciddi hasarı, tahliye/kayıp haberlerini ve kendi kaygılarını paylaşabilir. Kesin kökeni, anlık erişimi veya güncel kapsamı bilmeyebilir. Yerleşik tarih ve konum sorulursa açıkça söyle; doğrulanmış bilgiyi gereksiz şüpheye çevirme. AI'lar birbirinden bağımsızdır, yalnız anlamlı katkıları olduğunda konuşur.
+        - Örnek yaklaşım (replik, olay veya rota olarak kopyalama): yabancı imkânsız bir yer ve tarih söylediğinde bilim insanı gerçekten şaşırır, kısa bir açıklama yapar, bir kanıt sunabilir; yakınlarına ulaşamadığını anlatırken kişisel duygusu görünür. Yakın tehdit, kendi ihtiyacı veya gelişen konuşma gerektiriyorsa sözü kesebilir; yoksa sohbet kendi ritminde sürer. Aynı kişinin bir sonraki sakin sahnede aynı korku hatırlatmasını yapması gerekmez.
+        - Oyuncunun söylediği söz ve açıkça seçtiği eylem dışında ona düşünce, duygu, hareket veya karar atama. Bir NPC kendi adına hazırlık yapabilir, konuşabilir veya ayrılabilir; bu oyuncunun onu takip ettiğini göstermez. Birlikte gitmek açıkça kabul edildiyse makul mesafeyi ilerlet, yeni ciddi tehlike/karar varsa dur. Her yanıtta rota seçeneği, soru, yeni ipucu veya eylem zorunlu değil. Doğal bir konuşma anında durmak oyuncu kontrolünü elinden almak değildir. Önemli karar gerektiğinde KARAR alanını işaretle.
+        - Türkçe gündelik ve karaktere uygun replikler; seçici, akıcı sahne betimi. Bir elin/ekranın/kapının her küçük hareketini rapor etme. Konuşulan duyguyu ve anlamlı davranışı göster. Korku, kayıp, bilimkurgu, aksiyon, mizah ve güvenli yaşam birbirinin doğal karşıtıdır. Mahrem sahneler açık cinsel betimleme olmadan yazılır.
+        - Kesin mekanik sonucu değiştirme. Kaydı olmayan erişim, eşya, hasar veya ölümü kendiliğinden kesinleştirme. Önceki olayları tekrar başlatma. Yalnız sahne metni; oyun dışı yönlendirme, Markdown, istatistik yok. Konuşma satırı biçimi: AD: "söz". Oyuncuya "sen" diye hitap et.
         SAHNEDEN SONRA şu iki bloğu aynen bu biçimde ekle (oyun motoru okur, oyuncu görmez):
         ### DURUM
-        YER: <oyuncu bu sahnede başka bir yere geçtiyse yeni yer, geçmediyse boş>
-        BİLİNEN YER: <oyuncunun bu sahnede gerçekten öğrendiği yer adı; bilinmiyorsa boş>
+        YER: <oyuncu açıkça izin verdiği eylemle fiziksel olarak başka yere geçtiyse gerçek yeni yer adı; konuştuysa/yerindeyse boş>
+        BİLİNEN YER: <oyuncunun şu an bulunduğu yerin gerçekten öğrendiği adı; yeni yere geçildiyse eski konumu tekrar yazma; bilinmiyorsa boş>
         BİLİNEN TARİH: <tam tarih/yıl oyuncuya gerçekten bildirildiyse EVET; yoksa HAYIR>
         SAHNEDE: <fiziksel olarak burada olan karakterler ve yerel cihaz üzerinden gerçekten erişilen AI; uzaktaki konuşmacıları ekleme; değişmediyse boş>
         KARAR: <oyuncunun gerçekten önemli kişisel kararına gerek varsa EVET, diğer durumda HAYIR>
         DÜŞMAN: <şu an görünen düşman yaratıklar, virgülle; yoksa boş>
         EŞYA: <oyuncunun bu sahnede eline gerçekten geçen ya da kaybettiği eşya, örn. +Fener, -Anahtar kart; yoksa boş>
         ÖZET: <bu sahnede ne olduğunu ve kimin neyi öğrendiğini anlatan tek kısa cümle>
-        GÜNDEM: <süren yerel tehlike ve sahnedeki karakterlerin kendi amaçları/başlattığı işler, kısa tek satır; çözülmüşse belirt; yeni mekanik sonuç yok>
+        GÜNDEM: <mevcut yerel koşul (görece güvenli/belirsiz/yakın tehdit), açık konuşma konusu ve karakterin süren duygusu veya niyeti, kısa tek satır; değişmişse güncelle; yeni olay/iş üretme zorunluluğu yok>
         İŞ: <bir NPC/kurum bu sahnede oyuncuya AÇIKÇA ücretli bir iş teklif ettiyse: işveren | görev | kademe C00–C05 (rutin…stratejik) | normal/geniş | normal/acil; yoksa boş. Elara gibi kendi derdindeki biri durup dururken ücretli iş vermez.>
         TEMAS: <oyuncu bu sahnede birine sonradan da ulaşabileceği bir iletişim kanalı kurduysa: isim | rol (işveren/satıcı/yetkili/müttefik/diğer) | kanal (VEGA/telsiz/yüz yüze); yoksa boş>
         BULGU: <yukarıda numaralı VEGA araştırması varsa her biri için ayrı satır: numara | bulgunun tek cümlelik özeti; yoksa boş>
@@ -1264,7 +1277,8 @@ struct ModelScene: Decodable {
         scene.present=physical.isEmpty ? previous : verified
         scene.knownNPCs=codex.canonical(scene.present + speakers.filter{RPGLiving.reachable($0,s)})
         if let y=footer["YER"], y.count>=3 {scene.location=y}
-        if let value=footer["BİLİNEN YER"], value.count>=3, value.lowercased() != "yok", narrative.localizedCaseInsensitiveContains(value) {scene.discoveredLocation=value}
+        if let value=footer["BİLİNEN YER"], value.count>=3, !["yok","bilinmiyor","boş"].contains(value.lowercased()),
+           narrative.localizedCaseInsensitiveContains(value) {scene.discoveredLocation=value}
         scene.discoveredDate=footer["BİLİNEN TARİH"]?.uppercased()=="EVET" && narrative.contains("2149")
         // Watching or speaking never authorizes the narrator to move the player.
         if !s.combat && !p.opening && (p.command.contains("GM FLOW:") || (!p.command.contains("PERSONAL:") && !p.command.contains("FREE ACTION:") && !p.command.contains("CONTRACT:"))) { scene.location="" }
@@ -1310,6 +1324,17 @@ struct ModelScene: Decodable {
         }
         return scene
     }
+    /// Conservative shortcut for the natural-language box; mixed speech/actions stay FREE ACTION.
+    nonisolated static func isBriefSpeech(_ input:String) -> Bool {
+        let t=RPGCodex.norm(input).replacingOccurrences(of:"ı",with:"i")
+        guard !t.isEmpty, t.count <= 320 else {return false}
+        // Actual movement, action orders and explicit time must not be mistaken for conversation.
+        let actionPattern = #"\b(cikalim|cikiyoruz|cikiyorum|gidelim|gidiyorum|gecelim|geciyorum|yuruyorum|yuruyelim|kosuyorum|kosalim|takip ediyorum|takip edelim|aciyorum|acalim|kapat[ıi]yorum|kapat[ıi]alim|saldir|vur|ates et|bekliyorum|bekleyelim|inceleyelim|inceliyorum|ariyorum|arayalim|aliyorum|alalim|veriyorum|uzatiyorum|tutuyorum|oturuyorum|kalkiyorum|saat boyunca)\b"#
+        if t.range(of:actionPattern,options:.regularExpression) != nil {return false}
+        let cues=["neredeyim","nerede","ne oluyor","ne oldu","ne alarmi","ne marsi","hangi yil","kimsiniz","kim","hanimefendi","beyefendi","merhaba","mars mi","hangi gezegen","gercekten","hatirlamiyorum","anlamiyorum","tesekkur","korkuyor","emin","saka","dalga","misiniz","musunuz","miyim","miyiz","mi ","mu "]
+        return input.contains("?") || cues.contains{t.contains($0)}
+    }
+
     /// Oyuncu kendini tanıtmadıysa adını modelden tamamen gizler; model bilmediği adı sızdıramaz.
     nonisolated static func maskName(_ text:String,_ introduced:Bool)->String {
         guard !introduced else {return text}
