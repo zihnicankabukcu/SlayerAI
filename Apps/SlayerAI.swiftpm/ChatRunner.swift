@@ -6,7 +6,7 @@ enum AssistantAI {
 }
 
 enum AssistantPrompts {
-    static func system(model: String, project: Project?, conversation: Conversation, tools: [AITool]) -> String {
+    static func system(model: String, project: Project?, conversation: Conversation, tools: [AITool], folders: [String] = []) -> String {
         var s = """
         Sen SLAYER AI'sın: kullanıcının kişisel yapay zekâ asistanı (şu an \(model) modeli üzerinden çalışıyorsun).
         Doğal, akıcı ve doğru bir Türkçeyle konuş; kullanıcı başka dil isterse ona geç.
@@ -32,7 +32,7 @@ enum AssistantPrompts {
         }
 
         if tools.contains(where: { $0.name == "list_folder" }) {
-            s += "\n\nKullanıcının izin verdiği klasörler: " + FolderStore.shared.folders.map(\.name).joined(separator: ", ") + "."
+            s += "\n\nKullanıcının izin verdiği klasörler: " + folders.joined(separator: ", ") + "."
         }
 
         if let project {
@@ -156,7 +156,7 @@ enum AssistantPrompts {
                                                hasFiles: !files.isEmpty,
                                                inProject: project != nil && library.chats(in: project?.id).count > 1,
                                                folders: folderNames)
-        let system = AssistantPrompts.system(model: model, project: project, conversation: conv, tools: tools)
+        let system = AssistantPrompts.system(model: model, project: project, conversation: conv, tools: tools, folders: folderNames)
         let history = Self.history(from: conv.messages, budget: historyBudget)
         status = "\(model) yanıtlıyor…"
 
