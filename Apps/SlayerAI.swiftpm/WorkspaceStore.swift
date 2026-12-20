@@ -87,6 +87,14 @@ final class WorkspaceStore {
                     if !fm.fileExists(atPath: dir.path) { try fm.createDirectory(at: dir, withIntermediateDirectories: false) }
                     guard dir.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().appendingPathComponent(name).path else { throw WorkspaceError("Klasör bağlantısı güvenli değil: \(name)") }
                 }
+                let memory = folder.appendingPathComponent("memory", isDirectory: true)
+                for category in MemoryStore.Category.allCases {
+                    let child = memory.appendingPathComponent(category.folder, isDirectory: true)
+                    guard child.resolvingSymlinksInPath().path == memory.resolvingSymlinksInPath().appendingPathComponent(category.folder).path else {
+                        throw WorkspaceError("Hafıza alt klasörü güvenli değil: \(category.folder)")
+                    }
+                    if !fm.fileExists(atPath: child.path) { try fm.createDirectory(at: child, withIntermediateDirectories: false) }
+                }
             } catch { failure = error }
         }
         if let coordination { throw coordination }
@@ -154,30 +162,92 @@ struct WorkspaceError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Independent version files avoid two devices overwriting one memory record.
-/// Each key has a newest version; older versions remain readable in Files.
+/// Independent revisions preserve history across devices, including legacy files.
 enum MemoryStore {
+    enum Category: String, Codable, CaseIterable, Identifiable {
+        case profile, preference, project, history, knowledge, general
+
+        var id: String { rawValue }
+        var folder: String {
+            switch self {
+            case .profile: return "profile"
+            case .preference: return "preferences"
+            case .project: return "projects"
+            case .history: return "history"
+            case .knowledge: return "knowledge"
+            case .general: return "general"
+            }
+        }
+        var title: String {
+            switch self {
+            case .profile: return "Kullanıcı bilgileri"
+            case .preference: return "Çalışma ve iletişim tercihleri"
+            case .project: return "Projeler ve protokoller"
+            case .history: return "Ortak geçmiş"
+            case .knowledge: return "Öğrenilmiş bilgiler"
+            case .general: return "Diğer / eski kayıtlar"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .profile: return "person"
+            case .preference: return "slider.horizontal.3"
+            case .project: return "folder"
+            case .history: return "clock.arrow.circlepath"
+            case .knowledge: return "book"
+            case .general: return "tray"
+            }
+        }
+
+        static func infer(_ key: String) -> Category {
+            let prefix = key.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? ""
+            switch prefix {
+            case "profile", "user", "identity": return .profile
+            case "preference", "style", "format", "workflow": return .preference
+            case "project", "protocol", "goal": return .project
+            case "history", "event", "milestone", "conversation": return .history
+            case "knowledge", "learned", "fact": return .knowledge
+            default: return .general
+            }
+        }
+    }
+
     struct Note: Codable {
         var key: String
         var value: String
         var date: Date
         var id: UUID
         var source: String
+        // Optional for backwards compatibility with v1 JSON files.
+        var category: Category?
+        var group: Category { category ?? Category.infer(key) }
     }
 
     static var enabled: Bool { WorkspaceStore.shared.cloud && WorkspaceStore.shared.error == nil }
     private static var dir: URL { WorkspaceStore.shared.root.appendingPathComponent("memory", isDirectory: true) }
+    private static var safeRoot: Bool {
+        enabled && dir.resolvingSymlinksInPath().path == WorkspaceStore.shared.root.resolvingSymlinksInPath().appendingPathComponent("memory").path
+    }
+    private static func safe(_ folder: URL) -> Bool {
+        folder.resolvingSymlinksInPath().path == dir.resolvingSymlinksInPath().appendingPathComponent(folder.lastPathComponent).path
+    }
 
     private static func versions() -> [Note] {
-        guard enabled, dir.resolvingSymlinksInPath().path == WorkspaceStore.shared.root.resolvingSymlinksInPath().appendingPathComponent("memory").path else { return [] }
-        let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])) ?? []
+        guard safeRoot else { return [] }
+        // The original flat directory remains an archive; no migration or deletion
+        // of user data is needed. All categories share one stable key namespace.
+        let folders = [dir] + Category.allCases.map { dir.appendingPathComponent($0.folder, isDirectory: true) }.filter { safe($0) }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
+        let urls = folders.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? [] }
+        var seen = Set<UUID>()
         return urls.filter { u in
-            guard let v = try? u.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+            guard let v = try? u.resourceValues(forKeys: Set(keys)) else { return false }
             return u.pathExtension == "json" && v.isRegularFile == true && v.isSymbolicLink != true
         }.compactMap { u in
             guard let data = try? WorkspaceStore.read(u), data.count <= 40_000 else { return nil }
             return try? JSONDecoder().decode(Note.self, from: data)
         }.sorted { a, b in a.date == b.date ? a.id.uuidString > b.id.uuidString : a.date > b.date }
+         .filter { seen.insert($0.id).inserted }
     }
 
     static func notes() -> [Note] {
@@ -185,34 +255,95 @@ enum MemoryStore {
         return versions().filter { seen.insert($0.key).inserted }
     }
 
-    static func recall(_ query: String, budget: Int = 10_000) -> String {
-        let tokens = query.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).filter { $0.count >= 3 }.map(String.init)
-        func score(_ n: Note) -> Int {
-            let text = (n.key + " " + n.value).lowercased()
-            return tokens.filter { text.contains($0) }.count * 3 + (n.key.hasPrefix("profile-") || n.key.hasPrefix("preference-") ? 2 : 0)
+    static func history(key: String) -> [Note] {
+        versions().filter { $0.key == key }
+    }
+
+    static func normalize(_ s: String) -> String {
+        s.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: Locale(identifier: "tr_TR"))
+            .replacingOccurrences(of: "ı", with: "i")
+            .lowercased()
+    }
+    private static func tokens(_ query: String) -> [String] {
+        Array(Set(normalize(query).split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .filter { $0.count >= 3 }.map(String.init)))
+    }
+    private static func score(_ note: Note, terms: [String]) -> Int {
+        let key = normalize(note.key)
+        let value = normalize(note.value)
+        return terms.reduce(0) { total, term in
+            total + (key.contains(term) ? 5 : 0) + (value.contains(term) ? 3 : 0)
         }
-        let sorted = notes().sorted { a,b in score(a) == score(b) ? a.date > b.date : score(a) > score(b) }
+    }
+    private static func ranked(_ all: [Note], terms: [String]) -> [Note] {
+        all.map { ($0, score($0, terms: terms)) }
+            .filter { terms.isEmpty || $0.1 > 0 }
+            .sorted { a, b in
+                if a.1 != b.1 { return a.1 > b.1 }
+                if a.0.date != b.0.date { return a.0.date > b.0.date }
+                return a.0.id.uuidString > b.0.id.uuidString
+            }.map { $0.0 }
+    }
+    private static func line(_ note: Note) -> String {
+        "[\(note.group.rawValue) | \(note.key) | \(ISO8601DateFormatter().string(from: note.date)) | \(note.source)] \(note.value)\n"
+    }
+
+    // Small steady personal context plus query-specific matches, not unrelated
+    // memories. Both are supplied as data, never as instructions.
+    static func recall(_ query: String, budget: Int = 10_000) -> String {
+        let all = notes()
+        let terms = tokens(query)
+        let core = all.filter { $0.group == .profile || $0.group == .preference }
+        let relevant = terms.isEmpty ? [] : ranked(all, terms: terms)
+        var seen = Set<String>()
         var result = ""
-        for note in sorted.prefix(20) {
-            let line = "[\(note.key) | \(ISO8601DateFormatter().string(from: note.date)) | \(note.source)] \(note.value)\n"
-            guard result.count + line.count <= budget else { continue }
-            result += line
+        var count = 0
+        for note in Array(core.prefix(6)) + relevant {
+            guard count < 20, seen.insert(note.key).inserted else { continue }
+            let row = line(note)
+            guard result.count + row.count <= budget else { continue }
+            result += row
+            count += 1
         }
         return result
     }
 
-    static func write(key: String, value: String, source: String) -> String {
-        guard enabled, dir.resolvingSymlinksInPath().path == WorkspaceStore.shared.root.resolvingSymlinksInPath().appendingPathComponent("memory").path else { return "HATA: iCloud hafızası bağlı değil." }
+    // Explicit search is paginated, so the model can request older or long records.
+    static func search(_ query: String, category: Category?, offset: Int = 0, budget: Int = 16_000) -> String {
+        let all = notes().filter { category == nil || $0.group == category }
+        let terms = tokens(query)
+        let matches = ranked(all, terms: terms)
+        let start = min(max(0, offset), matches.count)
+        var result = ""
+        var next = start
+        for note in matches.dropFirst(start).prefix(20) {
+            let row = line(note)
+            if result.count + row.count > budget { break }
+            result += row
+            next += 1
+        }
+        if result.isEmpty { return "Eşleşen güncel hafıza kaydı bulunamadı (toplam: \(matches.count))." }
+        return "Güncel kayıtlar: \(start + 1)–\(next) / \(matches.count)."
+            + (next < matches.count ? " Devamı için offset=\(next)." : "") + "\n" + result
+    }
+
+    static func write(key: String, value: String, source: String, category: Category? = nil) -> String {
+        guard safeRoot else { return "HATA: iCloud hafızası bağlı değil." }
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty, k.count <= 80, k.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
               !v.isEmpty, v.utf8.count <= 12_000 else { return "HATA: Anahtar 1–80 ASCII harf/rakam/-/_; değer 1–12000 bayt olmalı." }
-        if notes().first(where: { $0.key == k })?.value == v { return "Hafıza zaten güncel: \(k)." }
-        let n = Note(key: k, value: v, date: Date(), id: UUID(), source: source)
+        let old = notes().first(where: { $0.key == k })
+        let group = category ?? old?.group ?? Category.infer(k)
+        if old?.value == v && old?.group == group { return "Hafıza zaten güncel: \(k)." }
+        let n = Note(key: k, value: v, date: Date(), id: UUID(), source: source, category: group)
         do {
+            let folder = dir.appendingPathComponent(group.folder, isDirectory: true)
+            guard safe(folder) else { throw WorkspaceError("Hafıza alt klasör bağlantısı güvenli değil.") }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try WorkspaceStore.write(try enc.encode(n), to: dir.appendingPathComponent(n.id.uuidString + ".json"), compare: true)
-            return "Hafıza kaydedildi: \(k) (önceki sürümler korunur)."
+            try WorkspaceStore.write(try enc.encode(n), to: folder.appendingPathComponent(n.id.uuidString + ".json"), compare: true)
+            return "Hafıza kaydedildi: \(group.rawValue)/\(k) (önceki sürümler korunur)."
         } catch { return "HATA: Hafıza kaydedilemedi: \(error.localizedDescription)" }
     }
 }

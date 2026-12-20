@@ -531,19 +531,70 @@ struct ProfileEditor: View {
 
 struct MemoryOverview: View {
     @State private var notes: [MemoryStore.Note] = []
+    @State private var query = ""
+
+    private var filtered: [MemoryStore.Note] {
+        let q = MemoryStore.normalize(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !q.isEmpty else { return notes }
+        return notes.filter {
+            MemoryStore.normalize($0.key + " " + $0.value + " " + $0.group.title).contains(q)
+        }
+    }
+
     var body: some View {
         List {
-            if notes.isEmpty { Text("Henüz hafıza kaydı yok.").foregroundStyle(.secondary) }
-            ForEach(notes, id: \.id) { n in
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(n.key).font(.headline)
-                    Text(n.value).textSelection(.enabled)
-                    Text(n.date.formatted()).font(.caption).foregroundStyle(.secondary)
+            if !MemoryStore.enabled {
+                Text("Kalıcı hafıza için iCloud çalışma alanını bağla.").foregroundStyle(.secondary)
+            } else if notes.isEmpty {
+                Text("Henüz hafıza kaydı yok. Asistan yeni kalıcı bilgiler öğrendikçe buraya kaydedecek.").foregroundStyle(.secondary)
+            } else if filtered.isEmpty {
+                Text("Aramana uygun kayıt bulunamadı.").foregroundStyle(.secondary)
+            }
+            ForEach(MemoryStore.Category.allCases) { category in
+                let group = filtered.filter { $0.group == category }
+                if !group.isEmpty {
+                    Section {
+                        ForEach(group, id: \.id) { note in
+                            NavigationLink {
+                                MemoryRecordHistory(key: note.key)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(note.key).font(.headline)
+                                    Text(note.value).lineLimit(3)
+                                    Text(note.date.formatted()).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    } header: {
+                        Label("\(category.title) (\(group.count))", systemImage: category.icon)
+                    }
                 }
             }
         }
         .navigationTitle("Kalıcı hafıza")
+        .searchable(text: $query, prompt: "Hafızada ara")
         .onAppear { notes = MemoryStore.notes() }
         .refreshable { notes = MemoryStore.notes() }
+    }
+}
+
+private struct MemoryRecordHistory: View {
+    let key: String
+    @State private var revisions: [MemoryStore.Note] = []
+
+    var body: some View {
+        List {
+            ForEach(revisions, id: \.id) { note in
+                Section(note.id == revisions.first?.id ? "Güncel kayıt" : "Önceki sürüm") {
+                    Text(note.value).textSelection(.enabled)
+                    Label(note.group.title, systemImage: note.group.icon)
+                    Text(note.date.formatted()).foregroundStyle(.secondary)
+                    Text(note.source).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+        }
+        .navigationTitle(key)
+        .onAppear { revisions = MemoryStore.history(key: key) }
+        .refreshable { revisions = MemoryStore.history(key: key) }
     }
 }
