@@ -236,18 +236,31 @@ enum MemoryStore {
         guard safeRoot else { return [] }
         // The original flat directory remains an archive; no migration or deletion
         // of user data is needed. All categories share one stable key namespace.
-        let folders = [dir] + Category.allCases.map { dir.appendingPathComponent($0.folder, isDirectory: true) }.filter { safe($0) }
+        var folders: [URL] = [dir]
+        for category in Category.allCases {
+            let child = dir.appendingPathComponent(category.folder, isDirectory: true)
+            if safe(child) { folders.append(child) }
+        }
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
-        let urls = folders.flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? [] }
+        let keySet = Set(keys)
+        var decoded: [Note] = []
+        for folder in folders {
+            let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+            for url in urls {
+                guard url.pathExtension == "json",
+                      let values = try? url.resourceValues(forKeys: keySet),
+                      values.isRegularFile == true, values.isSymbolicLink != true,
+                      let data = try? WorkspaceStore.read(url), data.count <= 40_000,
+                      let note = try? JSONDecoder().decode(Note.self, from: data) else { continue }
+                decoded.append(note)
+            }
+        }
+        decoded.sort { a, b in
+            if a.date != b.date { return a.date > b.date }
+            return a.id.uuidString > b.id.uuidString
+        }
         var seen = Set<UUID>()
-        return urls.filter { u in
-            guard let v = try? u.resourceValues(forKeys: Set(keys)) else { return false }
-            return u.pathExtension == "json" && v.isRegularFile == true && v.isSymbolicLink != true
-        }.compactMap { u in
-            guard let data = try? WorkspaceStore.read(u), data.count <= 40_000 else { return nil }
-            return try? JSONDecoder().decode(Note.self, from: data)
-        }.sorted { a, b in a.date == b.date ? a.id.uuidString > b.id.uuidString : a.date > b.date }
-         .filter { seen.insert($0.id).inserted }
+        return decoded.filter { seen.insert($0.id).inserted }
     }
 
     static func notes() -> [Note] {
@@ -276,13 +289,17 @@ enum MemoryStore {
         }
     }
     private static func ranked(_ all: [Note], terms: [String]) -> [Note] {
-        all.map { ($0, score($0, terms: terms)) }
-            .filter { terms.isEmpty || $0.1 > 0 }
-            .sorted { a, b in
-                if a.1 != b.1 { return a.1 > b.1 }
-                if a.0.date != b.0.date { return a.0.date > b.0.date }
-                return a.0.id.uuidString > b.0.id.uuidString
-            }.map { $0.0 }
+        var matches: [(note: Note, points: Int)] = []
+        for note in all {
+            let points = score(note, terms: terms)
+            if terms.isEmpty || points > 0 { matches.append((note, points)) }
+        }
+        matches.sort { a, b in
+            if a.points != b.points { return a.points > b.points }
+            if a.note.date != b.note.date { return a.note.date > b.note.date }
+            return a.note.id.uuidString > b.note.id.uuidString
+        }
+        return matches.map { $0.note }
     }
     private static func line(_ note: Note) -> String {
         "[\(note.group.rawValue) | \(note.key) | \(ISO8601DateFormatter().string(from: note.date)) | \(note.source)] \(note.value)\n"
