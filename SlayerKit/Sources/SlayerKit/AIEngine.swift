@@ -167,6 +167,73 @@ public struct AIUsage: Codable, Equatable, Sendable {
         }
     }
 
+    /// Araç kullanabilen üretim döngüsü: model araç isterse `run` ile çalıştırılır, sonuç modele geri verilir.
+    /// Dönen metin, tüm adımlarda yazılan metinlerin birleşimidir. `onTool` çağrı başlarken (sonuç nil) ve biterken çağrılır.
+    public func agent(system: String, messages: [AIMessage], tools: [AITool], maxTokens: Int = 2000, maxSteps: Int = 8,
+                      run: @escaping (AIToolCall) async -> String,
+                      onText: @escaping (String) -> Void = { _ in },
+                      onTool: @escaping (AIToolCall, String?) -> Void = { _, _ in }) async throws -> String {
+        guard isReady else { throw AIError.message(readinessHint) }
+        let p = provider
+        let client = AIClient(provider: p, key: AIKeychain.load(p))
+        let chosen = model
+        let limit = max(maxTokens * 4, 8000)
+        let steps = max(1, maxSteps)
+        var convo = messages
+        var combined = ""
+        var usedTools = false
+        status = "\(chosen) yazıyor…"
+        do {
+            for step in 0..<steps {
+                let finalStep = step == steps - 1
+                let options = AIClient.Options(model: chosen, maxTokens: limit,
+                                               effort: p == .anthropic ? settings.effort : nil,
+                                               tools: tools, noTools: finalStep)
+                let base = combined
+                let r = try await client.stream(system: system, messages: convo, options: options,
+                                                onText: { partial in
+                                                    let t = AITextTools.clean(partial)
+                                                    onText(base.isEmpty ? t : (t.isEmpty ? base : base + "\n\n" + t))
+                                                },
+                                                shouldStop: { _ in false })
+                record(r.usage)
+                if r.refused { status = "Reddedildi."; throw AIError.refusal }
+                let text = AITextTools.clean(r.text).trimmingCharacters(in: .whitespacesAndNewlines)
+                let calls = finalStep ? [] : r.toolCalls
+                if !text.isEmpty { combined = combined.isEmpty ? text : combined + "\n\n" + text }
+                if calls.isEmpty { break }
+
+                var parts: [AIPart] = r.thinkingBlocks.map { .thinking(json: $0) }
+                if !text.isEmpty { parts.append(.text(text)) }
+                parts += calls.map { .toolUse(id: $0.id, name: $0.name, input: $0.input, extra: $0.extra) }
+                convo.append(AIMessage(role: .assistant, parts: parts))
+
+                var results: [AIPart] = []
+                for call in calls {
+                    try Task.checkCancellation()
+                    usedTools = true
+                    status = "\(call.name) çalışıyor…"
+                    onTool(call, nil)
+                    let out = await run(call)
+                    onTool(call, out)
+                    results.append(.toolResult(id: call.id, name: call.name, content: out))
+                }
+                convo.append(AIMessage(role: .user, parts: results))
+                status = "\(chosen) yazıyor…"
+            }
+        } catch let e as URLError where e.code == .cancelled {
+            status = "Durduruldu."
+            throw CancellationError()
+        } catch let e as URLError {
+            status = "Bağlantı hatası."
+            throw AIError.message("Bağlantı hatası: \(e.localizedDescription)")
+        }
+        if combined.isEmpty { throw AIError.message("\(chosen) boş yanıt döndürdü.") }
+        if !usedTools && AIClient.looksLikeRefusal(combined) { status = "Reddedildi."; throw AIError.refusal }
+        status = "\(chosen) · hazır"
+        return combined
+    }
+
     public func respond(system: String, prompt: String, maxTokens: Int = 1200, utility: Bool = false) async throws -> String {
         try await stream(system: system, messages: [.user(prompt)], maxTokens: maxTokens, utility: utility)
     }

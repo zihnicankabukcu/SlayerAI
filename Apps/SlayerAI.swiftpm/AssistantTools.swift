@@ -1,0 +1,334 @@
+import Foundation
+import PDFKit
+import SlayerKit
+
+/// Araç anahtarları (ayarlardan ve sohbet menüsünden açılıp kapanır).
+struct ToolSettings {
+    static let webKey = "tool.web"
+    static let filesKey = "tool.files"
+    var web: Bool
+    var files: Bool
+
+    static var current: ToolSettings {
+        let d = UserDefaults.standard
+        return ToolSettings(web: d.object(forKey: webKey) as? Bool ?? true,
+                            files: d.object(forKey: filesKey) as? Bool ?? true)
+    }
+}
+
+struct ScopedFile {
+    var scope: String          // "Proje", "Sohbet" ya da "Mesaj eki"
+    var file: Attachment
+}
+
+struct ToolContext {
+    var files: [ScopedFile]
+    var chats: [Conversation]  // aynı projedeki diğer sohbetler (proje dışı sohbette boş)
+}
+
+/// Asistanın çağırabildiği araçlar. Hepsi cihazda çalışır; sonuçlar modele metin olarak geri verilir.
+enum AssistantTools {
+    private static let emptySchema = #"{"type":"object","properties":{}}"#
+
+    static func definitions(settings: ToolSettings, hasFiles: Bool, inProject: Bool) -> [AITool] {
+        var tools = [AITool(name: "current_datetime", description: "Şu anki yerel tarih, saat ve saat dilimi.", schema: emptySchema)]
+        if settings.web {
+            tools.append(AITool(
+                name: "web_search",
+                description: "İnternette arama yapar; başlık, adres ve kısa özet döndürür. Güncel bilgi, haber, fiyat, sürüm gibi şeyler için kullan. Ardından ilgili sonucu read_url ile oku.",
+                schema: #"{"type":"object","properties":{"query":{"type":"string","description":"Arama sorgusu"}},"required":["query"]}"#))
+            tools.append(AITool(
+                name: "read_url",
+                description: "Verilen web sayfasını (HTML, metin ya da PDF) okur ve düz metnini döndürür. Uzun sayfalarda offset ile devam et.",
+                schema: #"{"type":"object","properties":{"url":{"type":"string","description":"http veya https adresi"},"offset":{"type":"integer","description":"Okumaya başlanacak karakter sırası (varsayılan 0)"}},"required":["url"]}"#))
+        }
+        if settings.files {
+            if hasFiles {
+                tools.append(AITool(
+                    name: "list_files",
+                    description: "Bu sohbetin, projenin ve mesajların dosyalarını listeler.",
+                    schema: emptySchema))
+                tools.append(AITool(
+                    name: "read_file",
+                    description: "Bir dosyanın metnini okur (metin, kod, CSV, JSON ve PDF metin katmanı). Uzun dosyalarda offset ile devam et.",
+                    schema: #"{"type":"object","properties":{"name":{"type":"string","description":"Dosya adı (list_files çıktısındaki gibi)"},"offset":{"type":"integer","description":"Okumaya başlanacak karakter sırası (varsayılan 0)"}},"required":["name"]}"#))
+            }
+            if inProject {
+                tools.append(AITool(
+                    name: "search_chats",
+                    description: "Aynı projedeki diğer sohbetlerde kelime arar ve eşleşen mesajlardan alıntı döndürür.",
+                    schema: #"{"type":"object","properties":{"query":{"type":"string","description":"Aranacak kelimeler"}},"required":["query"]}"#))
+            }
+        }
+        return tools
+    }
+
+    static func title(for name: String) -> (label: String, icon: String) {
+        switch name {
+        case "web_search": return ("Web araması", "magnifyingglass")
+        case "read_url": return ("Sayfa okuma", "globe")
+        case "read_file": return ("Dosya okuma", "doc.text")
+        case "list_files": return ("Dosya listesi", "list.bullet")
+        case "search_chats": return ("Sohbet arama", "text.magnifyingglass")
+        case "current_datetime": return ("Tarih ve saat", "clock")
+        default: return (name, "wrench.and.screwdriver")
+        }
+    }
+
+    private static func arguments(_ call: AIToolCall) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: Data(call.input.utf8))) as? [String: Any] ?? [:]
+    }
+
+    static func summary(_ call: AIToolCall) -> String {
+        let a = arguments(call)
+        let v = (a["query"] ?? a["url"] ?? a["name"]) as? String ?? ""
+        return String(v.prefix(80))
+    }
+
+    static func run(_ call: AIToolCall, context: ToolContext) async -> String {
+        let a = arguments(call)
+        let offset = (a["offset"] as? Int) ?? Int((a["offset"] as? Double) ?? 0)
+        switch call.name {
+        case "current_datetime":
+            return currentDateTime()
+        case "web_search":
+            guard let q = (a["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty else { return "HATA: query gerekli." }
+            return await webSearch(q)
+        case "read_url":
+            guard let u = (a["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty else { return "HATA: url gerekli." }
+            return await readURL(u, offset: offset)
+        case "list_files":
+            return listFiles(context)
+        case "read_file":
+            guard let n = (a["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty else { return "HATA: name gerekli." }
+            return readFile(n, offset: offset, context: context)
+        case "search_chats":
+            guard let q = (a["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty else { return "HATA: query gerekli." }
+            return searchChats(q, context: context)
+        default:
+            return "HATA: Bilinmeyen araç: \(call.name)"
+        }
+    }
+
+    // MARK: Tarih
+
+    private static func currentDateTime() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "tr_TR")
+        f.dateFormat = "d MMMM yyyy EEEE, HH:mm:ss"
+        return "\(f.string(from: Date())) (\(TimeZone.current.identifier), UTC\(TimeZone.current.abbreviation() ?? ""))"
+    }
+
+    // MARK: Web
+
+    private static let userAgent = "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    private static func webSearch(_ query: String) async -> String {
+        guard var comps = URLComponents(string: "https://html.duckduckgo.com/html/") else { return "HATA: arama adresi kurulamadı." }
+        comps.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "kl", value: "tr-tr")]
+        guard let url = comps.url else { return "HATA: arama adresi kurulamadı." }
+        var req = URLRequest(url: url, timeoutInterval: 20)
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("tr-TR,tr;q=0.9,en;q=0.7", forHTTPHeaderField: "Accept-Language")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                return "HATA: Arama hizmeti \(http.statusCode) döndürdü. Biraz sonra tekrar dene ya da read_url ile doğrudan bir sayfa oku."
+            }
+            let html = String(decoding: data, as: UTF8.self)
+            let results = parseSearch(html)
+            if results.isEmpty {
+                return "HATA: Arama sonucu alınamadı (hizmet isteği engellemiş olabilir). Sorguyu değiştirip bir kez daha dene ya da bildiğin bir adresi read_url ile oku."
+            }
+            return results.prefix(8).enumerated().map { i, r in
+                "\(i + 1). \(r.title)\n   \(r.url)\n   \(r.snippet)"
+            }.joined(separator: "\n")
+        } catch {
+            return "HATA: Arama yapılamadı: \(error.localizedDescription)"
+        }
+    }
+
+    private static func parseSearch(_ html: String) -> [(title: String, url: String, snippet: String)] {
+        var out: [(String, String, String)] = []
+        let chunks = html.components(separatedBy: "result__body").dropFirst()
+        for chunk in chunks {
+            guard let link = captures(#"<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#, in: chunk).first else { continue }
+            let url = resolveSearchLink(link[0])
+            guard !url.isEmpty, !url.contains("duckduckgo.com/y.js") else { continue }
+            let snippet = captures(#"class="result__snippet"[^>]*>(.*?)</a>"#, in: chunk).first?.first ?? ""
+            out.append((plainText(fromHTML: link[1]), url, plainText(fromHTML: snippet)))
+        }
+        return out
+    }
+
+    private static func resolveSearchLink(_ raw: String) -> String {
+        let href = decodeEntities(raw)
+        let full = href.hasPrefix("//") ? "https:" + href : href
+        if let comps = URLComponents(string: full), let target = comps.queryItems?.first(where: { $0.name == "uddg" })?.value {
+            return target
+        }
+        return full.hasPrefix("http") ? full : ""
+    }
+
+    private static func isPrivateHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        if h == "localhost" || h.hasSuffix(".local") || h.hasSuffix(".internal") || h == "::1" || h == "[::1]" { return true }
+        if h.hasPrefix("127.") || h.hasPrefix("10.") || h.hasPrefix("192.168.") || h.hasPrefix("169.254.") || h.hasPrefix("0.") { return true }
+        if h.hasPrefix("172."), let second = h.split(separator: ".").dropFirst().first, let n = Int(second), (16...31).contains(n) { return true }
+        return false
+    }
+
+    private static func readURL(_ raw: String, offset: Int) async -> String {
+        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), let host = url.host else {
+            return "HATA: Geçerli bir http/https adresi ver."
+        }
+        guard !isPrivateHost(host) else { return "HATA: Yerel ağ adresleri okunmaz." }
+        var req = URLRequest(url: url, timeoutInterval: 25)
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("tr-TR,tr;q=0.9,en;q=0.7", forHTTPHeaderField: "Accept-Language")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let http = response as? HTTPURLResponse
+            if let code = http?.statusCode, code >= 400 { return "HATA: Sayfa \(code) döndürdü." }
+            let body = data.prefix(6_000_000)
+            let mime = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            var text: String
+            var heading = url.absoluteString
+            if mime.contains("pdf") || url.pathExtension.lowercased() == "pdf" {
+                text = PDFDocument(data: Data(body))?.string ?? ""
+                if text.isEmpty { return "HATA: PDF'de okunabilir metin katmanı yok." }
+            } else {
+                let raw = FileStore.decode(Data(body)) ?? String(decoding: body, as: UTF8.self)
+                if mime.contains("html") || raw.lowercased().contains("<html") {
+                    if let t = captures(#"(?is)<title[^>]*>(.*?)</title>"#, in: raw).first?.first {
+                        let t = plainText(fromHTML: t)
+                        if !t.isEmpty { heading += "\nBaşlık: " + t }
+                    }
+                    text = plainText(fromHTML: raw)
+                } else {
+                    text = raw
+                }
+            }
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "HATA: Sayfada okunabilir metin bulunamadı (içerik betikle yükleniyor olabilir)." }
+            return slice(text, offset: offset, limit: 12_000, header: heading)
+        } catch {
+            return "HATA: Sayfa açılamadı: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: Dosyalar
+
+    private static func listFiles(_ context: ToolContext) -> String {
+        guard !context.files.isEmpty else { return "Henüz dosya yok." }
+        return context.files.map { s in
+            let kind: String
+            switch s.file.kind { case .image: kind = "görsel"; case .pdf: kind = "PDF"; case .text: kind = "metin" }
+            return "- \(s.file.name) · \(kind) · \(FileStore.sizeText(s.file.size)) · \(s.scope)"
+        }.joined(separator: "\n")
+    }
+
+    private static func readFile(_ name: String, offset: Int, context: ToolContext) -> String {
+        let lower = name.lowercased()
+        var found = context.files.filter { $0.file.name.lowercased() == lower }
+        if found.isEmpty { found = context.files.filter { $0.file.name.lowercased().contains(lower) } }
+        guard let first = found.first else { return "HATA: \"\(name)\" adlı dosya yok. list_files ile adları gör." }
+        if Set(found.map { $0.file.id }).count > 1 && found.map({ $0.file.name }).allSatisfy({ $0 != name }) {
+            return "HATA: Birden fazla eşleşme var: " + found.map { $0.file.name }.joined(separator: ", ")
+        }
+        let file = first.file
+        if file.kind == .image { return "Bu bir görsel; metne çevrilemez. Görseli kullanıcı yeni gönderdiyse mesajda zaten görürsün; yoksa kullanıcıdan yeniden göndermesini iste." }
+        guard let text = FileStore.extractText(file) else { return "HATA: \(file.name) okunamadı." }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "HATA: \(file.name) içinde metin yok (taranmış PDF olabilir)." }
+        return slice(text, offset: offset, limit: 20_000, header: "\(file.name) · \(first.scope)")
+    }
+
+    private static func searchChats(_ query: String, context: ToolContext) -> String {
+        guard !context.chats.isEmpty else { return "Bu projede başka sohbet yok." }
+        let tokens = query.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init).filter { $0.count >= 2 }
+        guard !tokens.isEmpty else { return "HATA: Aranacak kelime çok kısa." }
+        func has(_ text: String, _ t: String) -> Bool { text.range(of: t, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+
+        var hits: [(String, String, String)] = []
+        for mode in 0..<2 {   // önce tüm kelimeler, olmazsa herhangi biri
+            for chat in context.chats {
+                for m in chat.messages {
+                    let ok = mode == 0 ? tokens.allSatisfy { has(m.text, $0) } : tokens.contains { has(m.text, $0) }
+                    guard ok else { continue }
+                    let snippet = excerpt(m.text, around: tokens.first { has(m.text, $0) } ?? tokens[0])
+                    hits.append((chat.title, m.role == "USER" ? "kullanıcı" : "asistan", snippet))
+                    if hits.count >= 8 { break }
+                }
+                if hits.count >= 8 { break }
+            }
+            if !hits.isEmpty { break }
+        }
+        guard !hits.isEmpty else { return "Eşleşme bulunamadı." }
+        return hits.map { "[\($0.0) · \($0.1)] \($0.2)" }.joined(separator: "\n\n")
+    }
+
+    private static func excerpt(_ text: String, around token: String) -> String {
+        guard let r = text.range(of: token, options: [.caseInsensitive, .diacriticInsensitive]) else { return String(text.prefix(260)) }
+        let lo = text.index(r.lowerBound, offsetBy: -140, limitedBy: text.startIndex) ?? text.startIndex
+        let hi = text.index(r.upperBound, offsetBy: 140, limitedBy: text.endIndex) ?? text.endIndex
+        return "…" + text[lo..<hi].replacingOccurrences(of: "\n", with: " ") + "…"
+    }
+
+    // MARK: Yardımcılar
+
+    private static func slice(_ text: String, offset: Int, limit: Int, header: String) -> String {
+        let total = text.count
+        let start = min(max(0, offset), total)
+        let s = text.index(text.startIndex, offsetBy: start)
+        let end = min(total, start + limit)
+        let e = text.index(text.startIndex, offsetBy: end)
+        var out = "\(header)\n[karakter \(start)–\(end) / \(total)]\n\n" + text[s..<e]
+        if end < total { out += "\n\n[Devamı var: offset=\(end) ile tekrar oku.]" }
+        return out
+    }
+
+    private static func captures(_ pattern: String, in s: String) -> [[String]] {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators, .caseInsensitive]) else { return [] }
+        let ns = s as NSString
+        return re.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { m in
+            (1..<max(1, m.numberOfRanges)).map { i in
+                m.range(at: i).location == NSNotFound ? "" : ns.substring(with: m.range(at: i))
+            }
+        }
+    }
+
+    static func plainText(fromHTML html: String) -> String {
+        var s = html
+        let removals = ["(?is)<head[^>]*>.*?</head>", "(?is)<script[^>]*>.*?</script>", "(?is)<style[^>]*>.*?</style>",
+                        "(?is)<noscript[^>]*>.*?</noscript>", "(?is)<svg[^>]*>.*?</svg>", "(?s)<!--.*?-->"]
+        for p in removals { s = s.replacingOccurrences(of: p, with: " ", options: .regularExpression) }
+        s = s.replacingOccurrences(of: "(?i)</(p|div|li|h[1-6]|tr|section|article|blockquote|pre)>|<br\\s*/?>", with: "\n", options: .regularExpression)
+        s = s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        s = decodeEntities(s)
+        s = s.replacingOccurrences(of: "[ \\t\\u{00A0}]+", with: " ", options: .regularExpression)
+        let lines = s.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func decodeEntities(_ input: String) -> String {
+        var s = input
+        if let re = try? NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);") {
+            let ns = s as NSString
+            var out = ""
+            var last = 0
+            for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+                out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+                let hex = ns.substring(with: m.range(at: 1)) == "x"
+                if let v = UInt32(ns.substring(with: m.range(at: 2)), radix: hex ? 16 : 10), let u = Unicode.Scalar(v) {
+                    out.unicodeScalars.append(u)
+                }
+                last = m.range.location + m.range.length
+            }
+            out += ns.substring(from: last)
+            s = out
+        }
+        let named = ["&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'", "&nbsp;": " ", "&ndash;": "–", "&mdash;": "—",
+                     "&hellip;": "…", "&laquo;": "«", "&raquo;": "»"]
+        for (k, v) in named { s = s.replacingOccurrences(of: k, with: v) }
+        return s.replacingOccurrences(of: "&amp;", with: "&")   // en son: "&amp;lt;" iki kez çözülmesin
+    }
+}
