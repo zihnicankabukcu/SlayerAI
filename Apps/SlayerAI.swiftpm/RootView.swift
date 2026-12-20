@@ -540,11 +540,7 @@ struct MemoryOverview: View {
     @State private var query = ""
 
     private var filtered: [MemoryStore.Note] {
-        let q = MemoryStore.normalize(query.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !q.isEmpty else { return notes }
-        return notes.filter {
-            MemoryStore.normalize($0.key + " " + $0.value + " " + $0.group.title).contains(q)
-        }
+        MemoryStore.filter(notes, query: query)
     }
 
     var body: some View {
@@ -562,12 +558,12 @@ struct MemoryOverview: View {
                     Section {
                         ForEach(group, id: \.id) { note in
                             NavigationLink {
-                                MemoryRecordHistory(key: note.key)
+                                MemoryRecordHistory(key: note.key, projectID: note.projectID)
                             } label: {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(note.key).font(.headline)
                                     Text(note.value).lineLimit(3)
-                                    Text(note.date.formatted()).font(.caption).foregroundStyle(.secondary)
+                                    Text((note.projectID == nil ? "Genel · " : "Proje · ") + note.date.formatted()).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -586,6 +582,7 @@ struct MemoryOverview: View {
 
 private struct MemoryRecordHistory: View {
     let key: String
+    let projectID: UUID?
     @State private var revisions: [MemoryStore.Note] = []
 
     var body: some View {
@@ -600,7 +597,7 @@ private struct MemoryRecordHistory: View {
             }
         }
         .navigationTitle(key)
-        .onAppear { revisions = MemoryStore.history(key: key) }
-        .refreshable { revisions = MemoryStore.history(key: key) }
+        .onAppear { revisions = MemoryStore.history(key: key, projectID: projectID) }
+        .refreshable { revisions = MemoryStore.history(key: key, projectID: projectID) }
     }
 }

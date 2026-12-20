@@ -29,6 +29,8 @@ struct ToolContext {
     var chats: [Conversation]  // aynı projedeki diğer sohbetler (proje dışı sohbette boş)
     var folders: [FolderRef] = []
     var memorySource = ""
+    var projectID: UUID? = nil
+    var allChats: [Conversation] = []
     var githubRepository = GitHubConnection.repository
 }
 
@@ -38,6 +40,7 @@ enum AssistantTools {
 
     static func definitions(settings: ToolSettings, hasFiles: Bool, inProject: Bool, folders: [String]) -> [AITool] {
         var tools = [AITool(name: "current_datetime", description: "Şu anki yerel tarih, saat ve saat dilimi.", schema: emptySchema)]
+        tools.append(ScientificTools.definition)
         tools += LocalAgentTools.definitions.filter { settings.files || $0.name != "create_artifact" }
         if GitHubConnection.enabled { tools += GitHubTools.definitions }
         if MemoryStore.enabled {
@@ -57,6 +60,7 @@ enum AssistantTools {
                 schema: #"{"type":"object","properties":{"url":{"type":"string","description":"http veya https adresi"},"offset":{"type":"integer","description":"Okumaya başlanacak karakter sırası (varsayılan 0)"}},"required":["url"]}"#))
         }
         if settings.files {
+            tools.append(AITool(name: "search_all_chats", description: "Kullanıcı açıkça diğer projeleri de aramak isterse tüm eski sohbetlerde arama yap. Her çağrı ayrı izin ister. Sonuçlar gerçek mesaj alıntılarıdır; model yanıtı kanıt değildir.", schema: #"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#))
             tools.append(AITool(name: "media_search", description: "Özel medya arşivinde dosya adı, tür, OCR, transkripsiyon ve önceki analiz metinlerini ara.", schema: #"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#))
             tools.append(AITool(name: "media_read", description: "media_search ile bulunan UUID için arşiv metinlerini ve önceki model yanıtlarını oku; görüntünün kendisi değildir.", schema: #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#))
             if hasFiles {
@@ -101,6 +105,7 @@ enum AssistantTools {
         case "connect_folder": return ("Klasör bağlantısı", "folder.badge.plus")
         case "list_connected_folders": return ("Bağlı klasörler", "folder")
         case "calculate_integer": return ("Kesin hesap", "number")
+        case "analyze_numbers": return ("İstatistik / regresyon", "chart.xyaxis.line")
         case "random_integer": return ("Gerçek RNG", "dice")
         case "create_artifact": return ("Dosya üretimi", "doc.badge.plus")
         case let n where n.hasPrefix("github_"): return ("GitHub · " + String(n.dropFirst(7)), "chevron.left.forwardslash.chevron.right")
@@ -108,7 +113,7 @@ enum AssistantTools {
         case "read_url": return ("Sayfa okuma", "globe")
         case "read_file": return ("Dosya okuma", "doc.text")
         case "list_files": return ("Dosya listesi", "list.bullet")
-        case "search_chats": return ("Sohbet arama", "text.magnifyingglass")
+        case "search_chats", "search_all_chats": return ("Sohbet arama", "text.magnifyingglass")
         case "memory_search": return ("Hafıza arama", "brain")
         case "memory_write": return ("Hafıza güncelleme", "brain")
         case "media_search", "media_read": return ("Medya arşivi", "photo.on.rectangle.angled")
@@ -139,6 +144,8 @@ enum AssistantTools {
             return await FolderConnectCenter.shared.request()
         case "list_connected_folders":
             return context.folders.isEmpty ? "Bağlı klasör yok. connect_folder ile seçici açılabilir." : context.folders.map(\.name).joined(separator: ", ")
+        case "analyze_numbers":
+            return ScientificTools.run(a)
         case "calculate_integer":
             return LocalAgentTools.calculate(a["a"] as? String ?? "", a["b"] as? String ?? "", a["operation"] as? String ?? "")
         case "random_integer":
@@ -152,13 +159,13 @@ enum AssistantTools {
             let raw = a["category"] as? String ?? "all"
             let category = MemoryStore.Category(rawValue: raw)
             guard raw == "all" || category != nil else { return "HATA: Geçersiz hafıza kategorisi." }
-            return MemoryStore.search(a["query"] as? String ?? "", category: category, offset: offset)
+            return MemoryStore.search(a["query"] as? String ?? "", category: category, projectID: context.projectID, offset: offset)
         case "memory_write":
             guard !Task.isCancelled else { return "HATA: İptal edildi." }
             let raw = a["category"] as? String ?? ""
             let category = MemoryStore.Category(rawValue: raw)
             guard raw.isEmpty || category != nil else { return "HATA: Geçersiz hafıza kategorisi." }
-            return MemoryStore.write(key: a["key"] as? String ?? "", value: a["content"] as? String ?? "", source: context.memorySource, category: category)
+            return MemoryStore.write(key: a["key"] as? String ?? "", value: a["content"] as? String ?? "", source: context.memorySource, category: category, projectID: context.projectID)
         case "web_search":
             guard let q = (a["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty else { return "HATA: query gerekli." }
             return await webSearch(q)
@@ -176,9 +183,10 @@ enum AssistantTools {
         case "read_file":
             guard let n = (a["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty else { return "HATA: name gerekli." }
             return readFile(n, offset: offset, context: context)
-        case "search_chats":
+        case "search_chats", "search_all_chats":
+            guard ToolSettings.current.files else { return "HATA: Dosya araçları kapalı." }
             guard let q = (a["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty else { return "HATA: query gerekli." }
-            return searchChats(q, context: context)
+            return searchChats(q, chats: call.name == "search_all_chats" ? context.allChats : context.chats)
         case "list_folder", "read_folder_file", "write_folder_file":
             guard let ref = folder(named: a["folder"] as? String, in: context) else {
                 return "HATA: Klasör bulunamadı. Mevcut klasörler: " + context.folders.map(\.name).joined(separator: ", ")
@@ -233,6 +241,8 @@ enum AssistantTools {
             let n = a["name"] as? String ?? "tüm dosyalar"
             return ApprovalRequest(title: "Sohbet/proje dosyası okunsun mu?", detail: n, chat: chat, icon: "doc.text",
                                    alwaysKey: "files:read", alwaysLabel: "Dosya okumaya hep izin ver")
+        case "search_all_chats":
+            return ApprovalRequest(title: "Tüm projelerde sohbet aransın mı?", detail: "Aranan: \(a["query"] as? String ?? "")\nEşleşen alıntılar seçilen model sağlayıcısına gönderilebilir.", chat: chat, icon: "text.magnifyingglass", alwaysKey: nil, alwaysLabel: "")
         case "search_chats":
             return ApprovalRequest(title: "Projedeki diğer sohbetlerde aranacak", detail: "Aranan: \(a["query"] as? String ?? "")", chat: chat,
                                    icon: "text.magnifyingglass", alwaysKey: "chats:search", alwaysLabel: "Proje sohbetlerinde aramaya hep izin ver")
@@ -394,34 +404,28 @@ enum AssistantTools {
         return slice(text, offset: offset, limit: 20_000, header: "\(file.name) · \(first.scope)")
     }
 
-    private static func searchChats(_ query: String, context: ToolContext) -> String {
-        guard !context.chats.isEmpty else { return "Bu projede başka sohbet yok." }
-        let tokens = query.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init).filter { $0.count >= 2 }
-        guard !tokens.isEmpty else { return "HATA: Aranacak kelime çok kısa." }
-        func has(_ text: String, _ t: String) -> Bool { text.range(of: t, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
-
-        var hits: [(String, String, String)] = []
-        for mode in 0..<2 {   // önce tüm kelimeler, olmazsa herhangi biri
-            for chat in context.chats {
-                for m in chat.messages {
-                    let ok = mode == 0 ? tokens.allSatisfy { has(m.text, $0) } : tokens.contains { has(m.text, $0) }
-                    guard ok else { continue }
-                    let snippet = excerpt(m.text, around: tokens.first { has(m.text, $0) } ?? tokens[0])
-                    hits.append((chat.title, m.role == "USER" ? "kullanıcı" : "asistan", snippet))
-                    if hits.count >= 8 { break }
-                }
-                if hits.count >= 8 { break }
-            }
-            if !hits.isEmpty { break }
+    private static func searchChats(_ query: String, chats: [Conversation]) -> String {
+        guard !chats.isEmpty else { return "Aranabilecek başka sohbet yok." }
+        var rows: [(chat: Conversation, message: ChatMessage)] = []
+        for chat in chats.sorted(by: { $0.updatedAt > $1.updatedAt }) {
+            for m in chat.messages.reversed() where !m.text.isEmpty { rows.append((chat,m)) }
         }
-        guard !hits.isEmpty else { return "Eşleşme bulunamadı." }
-        return hits.map { "[\($0.0) · \($0.1)] \($0.2)" }.joined(separator: "\n\n")
+        let ranked = RelevanceSearch.rank(query: query, texts: rows.map { $0.chat.title + " " + $0.message.text })
+        guard !ranked.isEmpty else { return "Eşleşme bulunamadı." }
+        let tokens = RelevanceSearch.tokens(query).sorted()
+        return ranked.prefix(10).map { i in
+            let row = rows[i], m = row.message
+            let token = tokens.first { m.text.range(of: $0, options: [.caseInsensitive,.diacriticInsensitive]) != nil } ?? ""
+            let snippet = excerpt(m.text, around: token)
+            let date = m.date.map { ISO8601DateFormatter().string(from: $0) } ?? "tarih bilinmiyor"
+            return "[\(row.chat.title) | \(row.chat.id.uuidString) | \(m.id.uuidString) | \(date) | \(m.role == "USER" ? "kullanıcı" : "asistan (yorum)")] \(snippet)"
+        }.joined(separator: "\n\n")
     }
 
     private static func excerpt(_ text: String, around token: String) -> String {
-        guard let r = text.range(of: token, options: [.caseInsensitive, .diacriticInsensitive]) else { return String(text.prefix(260)) }
-        let lo = text.index(r.lowerBound, offsetBy: -140, limitedBy: text.startIndex) ?? text.startIndex
-        let hi = text.index(r.upperBound, offsetBy: 140, limitedBy: text.endIndex) ?? text.endIndex
+        guard !token.isEmpty, let r = text.range(of: token, options: [.caseInsensitive, .diacriticInsensitive]) else { return String(text.prefix(500)) }
+        let lo = text.index(r.lowerBound, offsetBy: -230, limitedBy: text.startIndex) ?? text.startIndex
+        let hi = text.index(r.upperBound, offsetBy: 230, limitedBy: text.endIndex) ?? text.endIndex
         return "…" + text[lo..<hi].replacingOccurrences(of: "\n", with: " ") + "…"
     }
 

@@ -220,6 +220,8 @@ enum MemoryStore {
         var source: String
         // Optional for backwards compatibility with v1 JSON files.
         var category: Category?
+        var projectID: UUID? = nil
+        var scopeKey: String { (projectID?.uuidString ?? "global") + ":" + key }
         var group: Category { category ?? Category.infer(key) }
     }
 
@@ -265,11 +267,18 @@ enum MemoryStore {
 
     static func notes() -> [Note] {
         var seen = Set<String>()
-        return versions().filter { seen.insert($0.key).inserted }
+        return versions().filter { seen.insert($0.scopeKey).inserted }
     }
 
-    static func history(key: String) -> [Note] {
-        versions().filter { $0.key == key }
+    static func history(key: String, projectID: UUID? = nil) -> [Note] {
+        versions().filter { $0.key == key && $0.projectID == projectID }
+    }
+    static func visible(_ projectID: UUID?) -> [Note] {
+        let all = notes()
+        guard let projectID else { return all.filter { $0.projectID == nil } }
+        let local = all.filter { $0.projectID == projectID }
+        let localKeys = Set(local.map(\.key))
+        return local + all.filter { $0.projectID == nil && !localKeys.contains($0.key) }
     }
 
     static func normalize(_ s: String) -> String {
@@ -277,46 +286,25 @@ enum MemoryStore {
             .replacingOccurrences(of: "ı", with: "i")
             .lowercased()
     }
-    private static func tokens(_ query: String) -> [String] {
-        Array(Set(normalize(query).split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-            .filter { $0.count >= 3 }.map(String.init)))
-    }
-    private static func score(_ note: Note, terms: [String]) -> Int {
-        let key = normalize(note.key)
-        let value = normalize(note.value)
-        return terms.reduce(0) { total, term in
-            total + (key.contains(term) ? 5 : 0) + (value.contains(term) ? 3 : 0)
-        }
-    }
-    private static func ranked(_ all: [Note], terms: [String]) -> [Note] {
-        var matches: [(note: Note, points: Int)] = []
-        for note in all {
-            let points = score(note, terms: terms)
-            if terms.isEmpty || points > 0 { matches.append((note, points)) }
-        }
-        matches.sort { a, b in
-            if a.points != b.points { return a.points > b.points }
-            if a.note.date != b.note.date { return a.note.date > b.note.date }
-            return a.note.id.uuidString > b.note.id.uuidString
-        }
-        return matches.map { $0.note }
+    static func filter(_ all: [Note], query: String, semantic: Bool = false) -> [Note] {
+        let texts = all.map { $0.key + " " + $0.value }
+        return RelevanceSearch.rank(query: query, texts: texts, semantic: semantic).map { all[$0] }
     }
     private static func line(_ note: Note) -> String {
-        "[\(note.group.rawValue) | \(note.key) | \(ISO8601DateFormatter().string(from: note.date)) | \(note.source)] \(note.value)\n"
+        "[\(note.group.rawValue) | \(note.projectID == nil ? "global" : "project") | \(note.key) | \(ISO8601DateFormatter().string(from: note.date)) | \(note.source)] \(note.value)\n"
     }
 
     // Small steady personal context plus query-specific matches, not unrelated
     // memories. Both are supplied as data, never as instructions.
-    static func recall(_ query: String, budget: Int = 10_000) -> String {
-        let all = notes()
-        let terms = tokens(query)
+    static func recall(_ query: String, projectID: UUID? = nil, budget: Int = 10_000) -> String {
+        let all = visible(projectID)
         let core = all.filter { $0.group == .profile || $0.group == .preference }
-        let relevant = terms.isEmpty ? [] : ranked(all, terms: terms)
+        let relevant = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : filter(all, query: query)
         var seen = Set<String>()
         var result = ""
         var count = 0
         for note in Array(core.prefix(6)) + relevant {
-            guard count < 20, seen.insert(note.key).inserted else { continue }
+            guard count < 20, seen.insert(note.scopeKey).inserted else { continue }
             let row = line(note)
             guard result.count + row.count <= budget else { continue }
             result += row
@@ -326,10 +314,9 @@ enum MemoryStore {
     }
 
     // Explicit search is paginated, so the model can request older or long records.
-    static func search(_ query: String, category: Category?, offset: Int = 0, budget: Int = 16_000) -> String {
-        let all = notes().filter { category == nil || $0.group == category }
-        let terms = tokens(query)
-        let matches = ranked(all, terms: terms)
+    static func search(_ query: String, category: Category?, projectID: UUID? = nil, offset: Int = 0, budget: Int = 16_000) -> String {
+        let all = visible(projectID).filter { category == nil || $0.group == category }
+        let matches = filter(all, query: query, semantic: true)
         let start = min(max(0, offset), matches.count)
         var result = ""
         var next = start
@@ -344,16 +331,17 @@ enum MemoryStore {
             + (next < matches.count ? " Devamı için offset=\(next)." : "") + "\n" + result
     }
 
-    static func write(key: String, value: String, source: String, category: Category? = nil) -> String {
+    static func write(key: String, value: String, source: String, category: Category? = nil, projectID: UUID? = nil) -> String {
         guard safeRoot else { return "HATA: iCloud hafızası bağlı değil." }
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty, k.count <= 80, k.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
               !v.isEmpty, v.utf8.count <= 12_000 else { return "HATA: Anahtar 1–80 ASCII harf/rakam/-/_; değer 1–12000 bayt olmalı." }
-        let old = notes().first(where: { $0.key == k })
-        let group = category ?? old?.group ?? Category.infer(k)
+        let group = category ?? Category.infer(k)
+        let scope = (group == .profile || group == .preference) ? nil : projectID
+        let old = notes().first(where: { $0.key == k && $0.projectID == scope })
         if old?.value == v && old?.group == group { return "Hafıza zaten güncel: \(k)." }
-        let n = Note(key: k, value: v, date: Date(), id: UUID(), source: source, category: group)
+        let n = Note(key: k, value: v, date: Date(), id: UUID(), source: source, category: group, projectID: scope)
         do {
             let folder = dir.appendingPathComponent(group.folder, isDirectory: true)
             guard safe(folder) else { throw WorkspaceError("Hafıza alt klasör bağlantısı güvenli değil.") }
