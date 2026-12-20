@@ -315,6 +315,11 @@ struct SettingsSheet: View {
             Form {
                 AIEngineSettingsSections(engine: ai)
                 Section {
+                    NavigationLink { PersonalityEditor() } label: { Label("Kişilik", systemImage: "theatermasks") }
+                } footer: {
+                    Text("Asistanın karakteri ve konuşma tarzı. Yeni sohbet mesajlarında hemen geçerli olur.")
+                }
+                Section {
                     Toggle("Web araması ve sayfa okuma", isOn: $web)
                     Toggle("Dosyalar ve proje sohbetlerinde arama", isOn: $files)
                     Toggle("Klasör okuma/yazma", isOn: $foldersOn)
@@ -368,5 +373,37 @@ struct SettingsSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Bitti") { app.settingsOpen = false } } }
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+
+struct PersonalityEditor: View {
+    @State private var text = ""
+    @State private var confirmReset = false
+
+    var body: some View {
+        TextEditor(text: $text)
+            .font(.system(.footnote, design: .monospaced))
+            .padding(.horizontal, 8)
+            .navigationTitle("Kişilik")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear { text = Personality.current }
+            .onChange(of: text) { _, new in
+                // Varsayılanla aynıysa kaydetme: varsayılan güncellenince otomatik yansısın.
+                let same = new.trimmingCharacters(in: .whitespacesAndNewlines) == Personality.defaultText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if same { UserDefaults.standard.removeObject(forKey: Personality.storageKey) }
+                else { UserDefaults.standard.set(new, forKey: Personality.storageKey) }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Varsayılana dön", role: .destructive) { confirmReset = true }
+                }
+            }
+            .confirmationDialog("Kişilik metni varsayılana döndürülsün mü?", isPresented: $confirmReset, titleVisibility: .visible) {
+                Button("Varsayılana dön", role: .destructive) {
+                    UserDefaults.standard.removeObject(forKey: Personality.storageKey)
+                    text = Personality.defaultText
+                }
+            }
     }
 }
