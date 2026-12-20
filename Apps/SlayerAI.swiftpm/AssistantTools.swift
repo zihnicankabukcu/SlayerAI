@@ -204,8 +204,8 @@ enum AssistantTools {
         switch call.name {
         case let n where n.hasPrefix("github_"):
             let write = GitHubTools.writes.contains(n)
-            let details = ["branch", "path", "ref", "message", "title", "body", "sha", "content"].compactMap { k in (a[k] as? String).map { k + ": " + $0 } }.joined(separator: "\n")
-            return ApprovalRequest(title: write ? "GitHub değişikliği onaylansın mı?" : "GitHub deposu okunsun mu?",
+            let details = ["branch", "path", "ref", "message", "title", "body", "sha", "content", "number", "app", "request_id"].compactMap { k in a[k].map { k + ": " + String(describing: $0) } }.joined(separator: "\n")
+            return ApprovalRequest(title: n == "github_testflight_dispatch" ? "TestFlight derlemesi ve yükleme başlatılsın mı?" : n == "github_merge_pr" ? "İncelenen PR ana dala birleştirilsin mi?" : write ? "GitHub değişikliği onaylansın mı?" : "GitHub deposu okunsun mu?",
                                    detail: context.githubRepository + "\n" + details, chat: chat, icon: "chevron.left.forwardslash.chevron.right",
                                    alwaysKey: write ? nil : "github:read:" + context.githubRepository, alwaysLabel: "Bu depoyu okumaya hep izin ver")
         case "web_search":

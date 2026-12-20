@@ -59,8 +59,11 @@ struct GitHubSettingsView: View {
                 Text(status).font(.footnote)
                 Link("GitHub token ayarları", destination: URL(string: "https://github.com/settings/personal-access-tokens/new")!)
             }
+            Section("TestFlight") {
+                NavigationLink { TestFlightSettingsView() } label: { Label("TestFlight yayın merkezi", systemImage: "airplane") }
+            }
             Section("Yetkiler") {
-                Text("Sadece seçtiğin depo: Contents Read and write, Pull requests Read and write; Actions Read-only (isteğe bağlı). Token iCloud veya modele gönderilmez. Kod yazma ayrı slayer-ai/ dalında ve her işlem için onayla yapılır. Ana dala yazma ve merge yok.")
+                Text("Sadece seçtiğin depo: Contents Read and write, Pull requests Read and write; Actions Read and write (TestFlight için). Token iCloud veya modele gönderilmez. Kod yazma ayrı slayer-ai/ dalında ve her işlem için onayla yapılır. Ana dala sadece incelenmiş PR ve ayrı onayla merge yapılır; TestFlight yalnız ana daldan çalışır.")
             }
         }.navigationTitle("GitHub")
     }
@@ -78,9 +81,15 @@ enum GitHubTools {
         AITool(name: "github_create_branch", description: "Varsayılan daldan yeni slayer-ai/ önekli çalışma dalı oluştur; onay gerekli.", schema: #"{"type":"object","properties":{"branch":{"type":"string"}},"required":["branch"]}"#),
         AITool(name: "github_write", description: "Çalışma dalında tek dosyanın tam yeni içeriğini commit et. Mevcut dosya için github_read üzerinden blob SHA zorunlu; yeni dosya için boş sha. Her yazma onaylı. Ana dal ve .github yolları yasak.", schema: #"{"type":"object","properties":{"branch":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"},"sha":{"type":"string"},"message":{"type":"string"}},"required":["branch","path","content","sha","message"]}"#),
         AITool(name: "github_open_pr", description: "Çalışma dalından varsayılan dala pull request aç, merge etme; onay gerekli.", schema: #"{"type":"object","properties":{"branch":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"}},"required":["branch","title"]}"#),
+        AITool(name: "github_pr_list", description: "Açık PR numaralarını ve başlıklarını listeler.", schema: #"{"type":"object","properties":{}}"#),
+        AITool(name: "github_pr_review", description: "PR başlığı, HEAD SHA, hedef dal, dosya değişiklikleri ve diff göster. Merge öncesi gerçek inceleme.", schema: #"{"type":"object","properties":{"number":{"type":"integer"}},"required":["number"]}"#),
+        AITool(name: "github_merge_pr", description: "Yalnız kendi SlayerAI deposunda slayer-ai/ dalından main'e incelenmiş PR'ı, github_pr_review ile alınan tam HEAD SHA ile merge et. Açık kullanıcı isteği ve ayrı onay zorunlu. Otomatik yayın başlatmaz.", schema: #"{"type":"object","properties":{"number":{"type":"integer"},"sha":{"type":"string"}},"required":["number","sha"]}"#),
+        AITool(name: "github_testflight_prepare", description: "TestFlight öncesi main dalının güncel commit SHA'sını al ve workflow durumunu kontrol et. Yayın başlatmaz.", schema: #"{"type":"object","properties":{}}"#),
+        AITool(name: "github_testflight_dispatch", description: "Kullanıcı açıkça TestFlight'a göndermek istediğinde, önce prepare ile main SHA al, sonra seçilen uygulamayı derle ve yükle. Ayrı onay zorunlu. Sonuç istek kimliği, yükleme tamamlandı demek değil.", schema: #"{"type":"object","properties":{"app":{"type":"string","enum":["SlayerAI","SlayerOrigins","both"]},"sha":{"type":"string"}},"required":["app","sha"]}"#),
+        AITool(name: "github_testflight_status", description: "TestFlight gönderim isteği kimliğiyle kesin workflow çalıştırması ve seçili uygulama yükleme adımını kontrol et. Boş id son cihaz isteğini kullanır.", schema: #"{"type":"object","properties":{"request_id":{"type":"string"}}}"#),
         AITool(name: "github_ci", description: "GitHub Actions son çalıştırmalarını ve sonuçlarını kontrol et.", schema: #"{"type":"object","properties":{"branch":{"type":"string"}}}"#)
     ]
-    static let writes: Set<String> = ["github_create_branch", "github_write", "github_open_pr"]
+    static let writes: Set<String> = ["github_create_branch", "github_write", "github_open_pr", "github_merge_pr", "github_testflight_dispatch"]
     private static func branchOK(_ b: String) -> Bool {
         b.range(of: #"^slayer-ai/[a-zA-Z0-9_-]{1,80}$"#, options: .regularExpression) != nil
     }
@@ -89,6 +98,16 @@ enum GitHubTools {
     }
     private static func encode(_ p: String) -> String {
         p.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? "" }.joined(separator: "/")
+    }
+    private static func shaOK(_ s: String) -> Bool { s.range(of: #"^[0-9a-f]{40}$"#, options: .regularExpression) != nil }
+    private static func releasePathOK(_ p: String) -> Bool {
+        pathOK(p) && (p.hasPrefix("Apps/SlayerAI.swiftpm/") || p.hasPrefix("Apps/SlayerOrigins.swiftpm/") || p.hasPrefix("SlayerKit/")) &&
+        p.hasSuffix(".swift") && !(p as NSString).lastPathComponent.hasPrefix("Package")
+    }
+    private static func mainSHA(_ token: String, _ root: String) async throws -> String {
+        let object = try await request(token, root + "/git/ref/heads/main") as? [String: Any]
+        guard let sha = (object?["object"] as? [String: Any])?["sha"] as? String, shaOK(sha) else { throw Failure(text: "Main commit okunamadı.") }
+        return sha
     }
     private struct Failure: Error { let text: String }
     private static func request(_ token: String, _ path: String, method: String = "GET", body: [String: Any]? = nil, query: [URLQueryItem] = []) async throws -> Any {
@@ -107,6 +126,7 @@ enum GitHubTools {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw Failure(text: "GitHub HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0). Yetki, depo, dal veya SHA kontrol edilmeli; işlem başarılı sayılmadı.")
         }
+        if data.isEmpty { return [String: Any]() }
         return try JSONSerialization.jsonObject(with: data)
     }
     static func run(_ name: String, _ a: [String: Any], repository repo: String) async -> String {
@@ -154,6 +174,81 @@ enum GitHubTools {
                 if !sha.isEmpty { body["sha"] = sha }
                 let result = try await request(token, root + "/contents/" + encode(path), method: "PUT", body: body) as? [String: Any]
                 return "Commit: \((result?["commit"] as? [String: Any])?["sha"] ?? "?") · \(branch)/\(path)"
+            case "github_pr_list":
+                let prs = try await request(token, root + "/pulls", query: [URLQueryItem(name:"state",value:"open"),URLQueryItem(name:"per_page",value:"50")]) as? [[String: Any]] ?? []
+                return prs.isEmpty ? "Açık PR yok." : prs.map { "#\($0["number"] ?? "?") · \($0["title"] ?? "?") · \($0["html_url"] ?? "?")" }.joined(separator: "\n")
+            case "github_pr_review", "github_merge_pr":
+                guard repo.lowercased() == "zihnicankabukcu/slayerai", let number = a["number"] as? Int, number > 0 else { return "HATA: Bu araç SlayerAI deposunda geçerli PR numarası gerektirir." }
+                let pr = try await request(token, root + "/pulls/\(number)") as? [String: Any] ?? [:]
+                let head = pr["head"] as? [String: Any] ?? [:]
+                let baseInfo = pr["base"] as? [String: Any] ?? [:]
+                let sha = head["sha"] as? String ?? ""
+                let headBranch = head["ref"] as? String ?? ""
+                let baseBranch = baseInfo["ref"] as? String ?? ""
+                let sourceRepo = (head["repo"] as? [String: Any])?["full_name"] as? String ?? ""
+                let files = try await request(token, root + "/pulls/\(number)/files", query: [URLQueryItem(name: "per_page", value: "100")]) as? [[String: Any]] ?? []
+                let count = pr["changed_files"] as? Int ?? -1
+                guard count > 0, count == files.count, count <= 100 else { return "HATA: PR dosyalarının tamamı okunamadı veya sınır aşıldı. Küçük PR kullan." }
+                if name == "github_pr_review" {
+                    UserDefaults.standard.set(sha, forKey: "github.reviewed." + repo.lowercased() + "." + String(number))
+                    let diffs = files.map { f in "\(f["filename"] ?? "?") · \(f["status"] ?? "?")\n\(f["patch"] ?? "(metin diff yok)")" }.joined(separator: "\n\n")
+                    return "PR #\(number) · \(pr["title"] ?? "?")\n\(headBranch) → \(baseBranch) · HEAD SHA: \(sha)\n" + String(diffs.prefix(35000)) + (diffs.count > 35000 ? "\nDİFF KISALTILDI; merge etmeden dosyaları ayrıca oku." : "")
+                }
+                guard a["sha"] as? String == sha, UserDefaults.standard.string(forKey: "github.reviewed." + repo.lowercased() + "." + String(number)) == sha, shaOK(sha), branchOK(headBranch), baseBranch == "main", sourceRepo.lowercased() == repo.lowercased(), pr["state"] as? String == "open", pr["draft"] as? Bool == false else { return "HATA: PR veya SHA değişmiş, taslak veya uygun olmayan dal. Yeniden incele." }
+                guard files.allSatisfy({ f in
+                    guard let path = f["filename"] as? String else { return false }
+                    let old = f["previous_filename"] as? String ?? path
+                    return releasePathOK(path) && releasePathOK(old)
+                }) else { return "HATA: İş akışı, paket, yapılandırma veya izin kapsamı dışında dosya var; bu PR uygulamadan birleştirilemez." }
+                let result = try await request(token, root + "/pulls/\(number)/merge", method: "PUT", body: ["sha": sha, "merge_method": "merge"]) as? [String: Any] ?? [:]
+                guard result["merged"] as? Bool == true else { return "HATA: GitHub merge işlemini doğrulamadı." }
+                return "PR #\(number) birleştirildi · main commit: \(result["sha"] ?? "?"). TestFlight için yeniden prepare çağır."
+            case "github_testflight_prepare":
+                guard repo.lowercased() == "zihnicankabukcu/slayerai" else { return "HATA: TestFlight yalnız SlayerAI deposunda kullanılabilir." }
+                let sha = try await mainSHA(token, root)
+                let flow = try await request(token, root + "/actions/workflows/testflight.yml") as? [String: Any] ?? [:]
+                guard flow["state"] as? String == "active" else { return "HATA: TestFlight iş akışı aktif değil." }
+                return "Main SHA: \(sha) · TestFlight iş akışı aktif. Henüz yayın başlatılmadı."
+            case "github_testflight_dispatch":
+                guard repo.lowercased() == "zihnicankabukcu/slayerai", let app = a["app"] as? String, ["SlayerAI", "SlayerOrigins", "both"].contains(app), let sha = a["sha"] as? String, shaOK(sha) else { return "HATA: Depo, uygulama veya SHA geçersiz." }
+                guard try await mainSHA(token, root) == sha else { return "HATA: Main değişti. Yeni commit'i onaylamadan yayın başlatılamaz." }
+                let id = UUID().uuidString.lowercased()
+                UserDefaults.standard.set(id, forKey: "testflight.lastRequest")
+                UserDefaults.standard.set(app, forKey: "testflight.app." + id)
+                UserDefaults.standard.set(sha, forKey: "testflight.sha." + id)
+                do {
+                    _ = try await request(token, root + "/actions/workflows/testflight.yml/dispatches", method: "POST", body: ["ref":"main", "inputs":["app":app,"request_id":id,"expected_sha":sha]])
+                } catch {
+                    return "HATA: Gönderim doğrulanamadı. Tekrar dispatch yapmadan github_testflight_status ile kontrol et. İstek: \(id)"
+                }
+                return "TestFlight derlemesi istendi: \(app) · \(sha)\nİstek: \(id)\nYükleme henüz doğrulanmadı. github_testflight_status ile takip et."
+            case "github_testflight_status":
+                guard repo.lowercased() == "zihnicankabukcu/slayerai" else { return "HATA: TestFlight deposu uygun değil." }
+                let requested = (a["request_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let id = (requested.isEmpty ? UserDefaults.standard.string(forKey: "testflight.lastRequest") ?? "" : requested).lowercased()
+                guard UUID(uuidString: id) != nil else { return "HATA: Geçerli istek kimliği yok." }
+                let list = try await request(token, root + "/actions/workflows/testflight.yml/runs", query: [URLQueryItem(name:"event",value:"workflow_dispatch"),URLQueryItem(name:"branch",value:"main"),URLQueryItem(name:"per_page",value:"100")]) as? [String: Any] ?? [:]
+                let runs = list["workflow_runs"] as? [[String: Any]] ?? []
+                guard let run = runs.first(where: { ($0["display_title"] as? String ?? "") == "TestFlight " + id }), let runID = run["id"] as? Int else { return "İstek: \(id) · Çalıştırma henüz görünmüyor. Durumu tekrar kontrol et; yeni gönderim başlatma." }
+                let result = try await request(token, root + "/actions/runs/\(runID)/jobs", query: [URLQueryItem(name:"per_page",value:"100")]) as? [String: Any] ?? [:]
+                let jobs = result["jobs"] as? [[String: Any]] ?? []
+                let expected = UserDefaults.standard.string(forKey: "testflight.sha." + id)
+                let actual = run["head_sha"] as? String
+                let app = UserDefaults.standard.string(forKey: "testflight.app." + id)
+                let relevant = jobs.filter { job in
+                    let name = job["name"] as? String ?? ""
+                    return app == nil || app == "both" || name.contains(app ?? "")
+                }
+                let lines = relevant.map { job in
+                    let steps = job["steps"] as? [[String: Any]] ?? []
+                    let upload = steps.first { ($0["name"] as? String ?? "").hasPrefix("Sign and upload") }
+                    return "\(job["name"] ?? "?"): \(job["status"] ?? "?") / \(job["conclusion"] ?? "?") · yükleme adımı: \(upload?["conclusion"] ?? upload?["status"] ?? "bekliyor")"
+                }
+                let verified = expected != nil && expected == actual && !relevant.isEmpty && relevant.count == (app == "both" ? 2 : 1) && relevant.allSatisfy { job in
+                    let steps = job["steps"] as? [[String: Any]] ?? []
+                    return job["conclusion"] as? String == "success" && steps.contains { ($0["name"] as? String ?? "").hasPrefix("Sign and upload") && $0["conclusion"] as? String == "success" }
+                }
+                return "İstek: \(id) · Run #\(run["run_number"] ?? "?") · \(run["status"] ?? "?") / \(run["conclusion"] ?? "?")\nSHA: \(actual ?? "?")\n" + lines.joined(separator:"\n") + "\n" + (verified ? "Yükleme adımı doğrulandı; Apple işleme süreci ayrı." : "Yükleme henüz doğrulanmadı veya başarısız.") + "\n\(run["html_url"] ?? "")"
             case "github_ci":
                 var items = [URLQueryItem(name: "per_page", value: "20")]
                 if !branch.isEmpty { items.append(URLQueryItem(name: "branch", value: branch)) }
@@ -164,5 +259,58 @@ enum GitHubTools {
             }
         } catch let failure as Failure { return "HATA: " + failure.text }
         catch { return "HATA: GitHub işlemi tamamlanamadı. Ağ/iptal/yanıt sorunu; yazma sonucu belirsizse dalı kontrol et." }
+    }
+}
+
+struct TestFlightSettingsView: View {
+    @State private var app = "SlayerAI"
+    @State private var status = ""
+    @State private var sha = ""
+    @State private var preparedApp = ""
+    @State private var confirm = false
+    @State private var busy = false
+    var body: some View {
+        Form {
+            Section("Yayın") {
+                Picker("Uygulama", selection: $app) {
+                    Text("SlayerAI").tag("SlayerAI")
+                    Text("SlayerOrigins").tag("SlayerOrigins")
+                    Text("İkisi").tag("both")
+                }
+                Button("Main commit'i kontrol et ve gönder") {
+                    busy = true
+                    preparedApp = app
+                    Task {
+                        let result = await GitHubTools.run("github_testflight_prepare", [:], repository: GitHubConnection.repository)
+                        status = result
+                        if let match = result.range(of: #"[0-9a-f]{40}"#, options: .regularExpression), !result.hasPrefix("HATA") {
+                            sha = String(result[match]); confirm = true
+                        }
+                        busy = false
+                    }
+                }.disabled(busy)
+                Button("Son yayının durumunu yenile") {
+                    busy = true
+                    Task {
+                        status = await GitHubTools.run("github_testflight_status", [:], repository: GitHubConnection.repository)
+                        busy = false
+                    }
+                }.disabled(busy)
+                if busy { ProgressView() }
+            }
+            Section("Sonuç") { Text(status.isEmpty ? "Henüz işlem yok." : status).textSelection(.enabled) }
+            Section("Bilgi") { Text("Yayın yalnız main commit'inden yapılır. Apple'ın TestFlight işleme süresi GitHub yükleme sonucundan bağımsızdır. GitHub bağlantısında Actions Read and write yetkisi gerekli.") }
+        }
+        .navigationTitle("TestFlight")
+        .confirmationDialog("TestFlight'a gönder", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Derle ve yükle") {
+                busy = true
+                Task {
+                    status = await GitHubTools.run("github_testflight_dispatch", ["app":preparedApp, "sha":sha], repository: GitHubConnection.repository)
+                    busy = false
+                }
+            }
+            Button("Vazgeç", role: .cancel) {}
+        } message: { Text("\(preparedApp) · main · \(sha)\nBu commit Apple TestFlight'a yüklenmek üzere derlenecek.") }
     }
 }
