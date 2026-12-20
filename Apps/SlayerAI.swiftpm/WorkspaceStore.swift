@@ -331,6 +331,20 @@ enum MemoryStore {
             + (next < matches.count ? " Devamı için offset=\(next)." : "") + "\n" + result
     }
 
+    static func visibleHistory(key: String, projectID: UUID?, offset: Int) -> String {
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let note = visible(projectID).first(where: { $0.key == k }) else { return "Eşleşen görünür hafıza kaydı yok." }
+        let list = history(key: k, projectID: note.projectID)
+        let start = min(max(0, offset), list.count)
+        var next = start, body = ""
+        for item in list.dropFirst(start).prefix(10) {
+            let row = (item.id == note.id ? "GÜNCEL " : "ARŞİV ") + line(item)
+            guard body.count + row.count <= 16_000 else { break }
+            body += row; next += 1
+        }
+        return "Sürüm geçmişi \(start)–\(next) / \(list.count)." + (next < list.count ? " Devamı offset=\(next)." : "") + "\n" + body
+    }
+
     static func write(key: String, value: String, source: String, category: Category? = nil, projectID: UUID? = nil) -> String {
         guard safeRoot else { return "HATA: iCloud hafızası bağlı değil." }
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

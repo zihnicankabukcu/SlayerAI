@@ -1,0 +1,5 @@
+# Data Intelligence and memory provenance
+- analyze_table: connected folder explicitly permitted, UTF-8 CSV/TSV only, explicit delimiter/header/decimal. No native Numbers editing or formula evaluation. Export from Numbers first. Limit 8 MB, 10,000 data rows, 128 columns; reject malformed/ragged rows. No silent truncation. Blank/malformed numeric cells counted; paired statistics use identical rows. Results (and selected header names) go to selected model, raw file remains on device. Existing folder read permissions apply. ScientificTools calculates actual statistics.
+- memory_history: read-only previous versions for the visible key; current project shadowing and global scope preserved. No cross-project data leak; historical versions labeled separately. No automatic new saved facts.
+- Remote Python/server remains deferred. Device background suspension still applies.
+- Fixture tests cover CSV quoting, CRLF, decimal locale, missing rows and regression. On-device interaction remains separate.

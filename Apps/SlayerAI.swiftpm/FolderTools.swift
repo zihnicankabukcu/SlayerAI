@@ -68,6 +68,41 @@ enum FolderTools {
         } ?? lost
     }
 
+    static func analyzeTable(_ ref: FolderRef, path: String, arguments: [String: Any]) -> String {
+        withRoot(ref) { root -> String in
+            guard let url = safeURL(root: root, path: path), ["csv","tsv"].contains(url.pathExtension.lowercased()) else {
+                return "HATA: Yalnız bağlı klasördeki .csv/.tsv dışa aktarımı desteklenir."
+            }
+            if (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true,
+               let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus,
+               status == .notDownloaded {
+                do { try FileManager.default.startDownloadingUbiquitousItem(at: url) }
+                catch { return "HATA: iCloud indirme başlatılamadı." }
+                return "HATA: iCloud indirmesi başlatıldı; dosya hazır olunca tekrar dene."
+            }
+            var coordinatedError: NSError?
+            var result = "HATA: Tablo okunamadı."
+            NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &coordinatedError) { file in
+                do {
+                    guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return }
+                    let handle = try FileHandle(forReadingFrom: file)
+                    defer { try? handle.close() }
+                    var data = Data()
+                    while data.count <= TableTools.maxBytes {
+                        guard let part = try handle.read(upToCount: min(65536, TableTools.maxBytes + 1 - data.count)), !part.isEmpty else { break }
+                        data.append(part)
+                    }
+                    guard data.count <= TableTools.maxBytes else { result = "HATA: 8 MB sınırı aşıldı."; return }
+                    guard let text = String(data: data, encoding: .utf8) else { result = "HATA: UTF-8 CSV/TSV gerekli."; return }
+                    result = "\(ref.name)/\(path)\n" + TableTools.analyze(text, arguments)
+                    if let range = result.range(of: "\nHATA: ") { result = String(result[range.upperBound...]); result = "HATA: " + result }
+                } catch { result = "HATA: Tablo okuma başarısız: \(error.localizedDescription)" }
+            }
+            if let coordinatedError { return "HATA: Dosya koordinasyonu: \(coordinatedError.localizedDescription)" }
+            return result
+        } ?? lost
+    }
+
     static func exists(_ ref: FolderRef, path: String) -> Bool {
         withRoot(ref) { root -> Bool in
             guard let url = safeURL(root: root, path: path) else { return false }

@@ -51,6 +51,7 @@ enum AssistantTools {
         if MemoryStore.enabled {
             tools.append(AITool(name: "memory_search", description: "Kendi iCloud hafızandaki güncel kayıtları ara. Boş query son kayıtları gösterir; category ile sınırlayabilir, offset ile devam edebilirsin. Kategori all tümü demektir. İzin gerekmez.",
                                 schema: #"{"type":"object","properties":{"query":{"type":"string"},"category":{"type":"string","enum":["all","profile","preference","project","history","knowledge","general"]},"offset":{"type":"integer","minimum":0}},"required":["query"]}"#))
+            tools.append(AITool(name: "memory_history", description: "Görünür bir hafıza anahtarının önceki sürümlerini kaynak ve tarihleriyle oku. Önce memory_search ile key bul. Projeler arası erişim yok. Eski sürüm güncel bilgi değildir.", schema: #"{"type":"object","properties":{"key":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["key"]}"#))
             tools.append(AITool(name: "memory_write", description: "Kalıcı, doğrulanmış kullanıcı bilgisi, tercih, proje, ortak geçmiş veya öğrenilmiş bilgiyi kategoriye göre kaydet. Aynı key güncellenir, eski sürüm korunur. Bilgi kaynağını içerikte belirt. Sırları kaydetme; hassas bilgileri açık istek olmadan kaydetme.",
                                 schema: #"{"type":"object","properties":{"key":{"type":"string"},"content":{"type":"string"},"category":{"type":"string","enum":["profile","preference","project","history","knowledge","general"]}},"required":["key","content","category"]}"#))
         }
@@ -86,6 +87,7 @@ enum AssistantTools {
             }
         }
         if settings.folders {
+            tools.append(TableTools.definition)
             tools.append(AITool(name: "connect_folder", description: "Kullanıcı erişim istiyorsa iPad/iPhone gerçek klasör seçicisini aç. Kullanıcı klasörü seçer, erişim yalnız seçilen klasöre verilir.", schema: emptySchema))
             tools.append(AITool(name: "list_connected_folders", description: "Bağlı klasörlerin adlarını listele.", schema: emptySchema))
             let names = folders.joined(separator: ", ")
@@ -111,6 +113,8 @@ enum AssistantTools {
         case "list_connected_folders": return ("Bağlı klasörler", "folder")
         case "calculate_integer": return ("Kesin hesap", "number")
         case "python_run", "python_status", "python_cancel": return ("Python sunucusu", "terminal")
+        case "analyze_table": return ("Tablo analizi", "tablecells")
+        case "memory_history": return ("Hafıza geçmişi", "clock.arrow.circlepath")
         case "analyze_numbers": return ("İstatistik / regresyon", "chart.xyaxis.line")
         case "random_integer": return ("Gerçek RNG", "dice")
         case "create_artifact": return ("Dosya üretimi", "doc.badge.plus")
@@ -154,6 +158,9 @@ enum AssistantTools {
             return context.folders.isEmpty ? "Bağlı klasör yok. connect_folder ile seçici açılabilir." : context.folders.map(\.name).joined(separator: ", ")
         case "python_run", "python_status", "python_cancel":
             return await RunnerTools.run(call.name,a,config:context.runnerConfig)
+        case "analyze_table":
+            guard ToolSettings.current.folders, let ref = folder(named: a["folder"] as? String, in: context), let path = a["path"] as? String, !path.isEmpty else { return "HATA: Bağlı klasör ve path gerekli." }
+            return FolderTools.analyzeTable(ref, path: path, arguments: a)
         case "analyze_numbers":
             return ScientificTools.run(a)
         case "research_papers":
@@ -176,6 +183,9 @@ enum AssistantTools {
             let category = MemoryStore.Category(rawValue: raw)
             guard raw == "all" || category != nil else { return "HATA: Geçersiz hafıza kategorisi." }
             return MemoryStore.search(a["query"] as? String ?? "", category: category, projectID: context.projectID, offset: offset)
+        case "memory_history":
+            guard MemoryStore.enabled, let key = a["key"] as? String else { return "HATA: Hafıza veya key yok." }
+            return MemoryStore.visibleHistory(key: key, projectID: context.projectID, offset: offset)
         case "memory_write":
             guard !Task.isCancelled else { return "HATA: İptal edildi." }
             let raw = a["category"] as? String ?? ""
@@ -268,11 +278,11 @@ enum AssistantTools {
         case "search_chats":
             return ApprovalRequest(title: "Projedeki diğer sohbetlerde aranacak", detail: "Aranan: \(a["query"] as? String ?? "")", chat: chat,
                                    icon: "text.magnifyingglass", alwaysKey: "chats:search", alwaysLabel: "Proje sohbetlerinde aramaya hep izin ver")
-        case "list_folder", "read_folder_file":
+        case "list_folder", "read_folder_file", "analyze_table":
             guard let ref = folder(named: a["folder"] as? String, in: context) else { return nil }
             let path = a["path"] as? String ?? ""
-            return ApprovalRequest(title: call.name == "list_folder" ? "Klasör listelensin mi?" : "Klasörden dosya okunsun mu?",
-                                   detail: "\(ref.name)/\(path)\nDosya içeriği seçilen model sağlayıcısına iletilebilir.", chat: chat, icon: "folder",
+            return ApprovalRequest(title: call.name == "analyze_table" ? "Tablo yerel olarak analiz edilsin mi?" : call.name == "list_folder" ? "Klasör listelensin mi?" : "Klasörden dosya okunsun mu?",
+                                   detail: "\(ref.name)/\(path)\n" + (call.name == "analyze_table" ? "Sütun başlıkları ve hesap sonuçları model sağlayıcısına iletilebilir; ham veri yerel işlenir." : "Dosya içeriği seçilen model sağlayıcısına iletilebilir."), chat: chat, icon: "folder",
                                    alwaysKey: "folder:read:" + ref.id.uuidString, alwaysLabel: "\(ref.name) klasörünü okumaya hep izin ver")
         case "write_folder_file":
             guard let ref = folder(named: a["folder"] as? String, in: context) else { return nil }
