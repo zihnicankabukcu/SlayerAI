@@ -67,7 +67,7 @@ final class WorkspaceStore {
                     // Never seed an already populated or partially migrated folder.
                     if names.filter({ !$0.hasPrefix(".") }).isEmpty {
                         let local = localRoot
-                        for name in ["conversations", "files", "projects.json", "local-chat.json", "memory", "Media", "profile.txt", "personality.txt"] {
+                        for name in ["conversations", "files", "projects.json", "local-chat.json", "memory", "Media", "Agents", "profile.txt", "personality.txt"] {
                             let from = local.appendingPathComponent(name)
                             if fm.fileExists(atPath: from.path) { try fm.copyItem(at: from, to: folder.appendingPathComponent(name)) }
                         }
@@ -82,7 +82,7 @@ final class WorkspaceStore {
                     }
                     try Data("{\"version\":1}".utf8).write(to: marker, options: .atomic)
                 }
-                for name in ["conversations", "files", "memory", "Media"] {
+                for name in ["conversations", "files", "memory", "Media", "Agents"] {
                     let dir = folder.appendingPathComponent(name, isDirectory: true)
                     if !fm.fileExists(atPath: dir.path) { try fm.createDirectory(at: dir, withIntermediateDirectories: false) }
                     guard dir.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().appendingPathComponent(name).path else { throw WorkspaceError("Klasör bağlantısı güvenli değil: \(name)") }

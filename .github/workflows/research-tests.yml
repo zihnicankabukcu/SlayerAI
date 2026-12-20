@@ -1,0 +1,22 @@
+name: Research parser tests
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Apps/SlayerAI.swiftpm/ResearchTools.swift'
+      - 'Tests/ResearchFixtures.swift'
+      - '.github/workflows/research-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile and run real parser fixtures
+        run: |
+          sed '/^import SlayerKit$/d' Apps/SlayerAI.swiftpm/ResearchTools.swift > "$RUNNER_TEMP/ResearchTools.swift"
+          swiftc -parse-as-library -swift-version 5 "$RUNNER_TEMP/ResearchTools.swift" Tests/ResearchFixtures.swift -o "$RUNNER_TEMP/research-tests"
+          "$RUNNER_TEMP/research-tests"

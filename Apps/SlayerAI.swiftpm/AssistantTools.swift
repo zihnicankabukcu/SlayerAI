@@ -29,6 +29,7 @@ struct ToolContext {
     var chats: [Conversation]  // aynı projedeki diğer sohbetler (proje dışı sohbette boş)
     var folders: [FolderRef] = []
     var memorySource = ""
+    var conversationID: UUID? = nil
     var projectID: UUID? = nil
     var allChats: [Conversation] = []
     var githubRepository = GitHubConnection.repository
@@ -42,6 +43,8 @@ enum AssistantTools {
     static func definitions(settings: ToolSettings, hasFiles: Bool, inProject: Bool, folders: [String]) -> [AITool] {
         var tools = [AITool(name: "current_datetime", description: "Şu anki yerel tarih, saat ve saat dilimi.", schema: emptySchema)]
         tools.append(ScientificTools.definition)
+        tools += TaskJournal.definitions
+        if settings.web { tools.append(ResearchTools.definition) }
         if RunnerConnection.config != nil { tools += RunnerTools.definitions }
         tools += LocalAgentTools.definitions.filter { settings.files || $0.name != "create_artifact" }
         if GitHubConnection.enabled { tools += GitHubTools.definitions }
@@ -112,6 +115,8 @@ enum AssistantTools {
         case "random_integer": return ("Gerçek RNG", "dice")
         case "create_artifact": return ("Dosya üretimi", "doc.badge.plus")
         case let n where n.hasPrefix("github_"): return ("GitHub · " + String(n.dropFirst(7)), "chevron.left.forwardslash.chevron.right")
+        case "research_papers": return ("Akademik araştırma", "books.vertical")
+        case let n where n.hasPrefix("task_plan_"): return ("Görev planı", "checklist")
         case "web_search": return ("Web araması", "magnifyingglass")
         case "read_url": return ("Sayfa okuma", "globe")
         case "read_file": return ("Dosya okuma", "doc.text")
@@ -151,6 +156,12 @@ enum AssistantTools {
             return await RunnerTools.run(call.name,a,config:context.runnerConfig)
         case "analyze_numbers":
             return ScientificTools.run(a)
+        case "research_papers":
+            guard ToolSettings.current.web else { return "HATA: Web araçları kapalı." }
+            return await ResearchTools.run(a)
+        case "task_plan_read", "task_plan_start", "task_plan_update":
+            guard let id = context.conversationID else { return "HATA: Sohbet kapsamı yok." }
+            return TaskJournal.run(call.name, a, id: id)
         case "calculate_integer":
             return LocalAgentTools.calculate(a["a"] as? String ?? "", a["b"] as? String ?? "", a["operation"] as? String ?? "")
         case "random_integer":
@@ -234,6 +245,8 @@ enum AssistantTools {
             let endpoint = context.runnerConfig?.endpoint.absoluteString ?? "Bağlı değil"
             let detail = call.name == "python_run" ? (a["code"] as? String ?? "") : (a["id"] as? String ?? "")
             return ApprovalRequest(title: call.name == "python_run" ? "Python kodu sunucuya gönderilsin mi?" : call.name == "python_cancel" ? "Python görevi iptal edilsin mi?" : "Python görevi sonucu okunsun mu?", detail: endpoint + "\n\n" + detail, chat: chat, icon:"terminal", alwaysKey:nil, alwaysLabel:"")
+        case "research_papers":
+            return ApprovalRequest(title: "Akademik indekslerde aransın mı?", detail: "Sorgu: \(a["query"] as? String ?? "")\n\nBu sorgu Crossref ve Europe PMC hizmetlerine gönderilir; kişisel veri içermemelidir.", chat: chat, icon: "books.vertical", alwaysKey: nil, alwaysLabel: "")
         case "web_search":
             let q = a["query"] as? String ?? ""
             return ApprovalRequest(title: "Web'de arama yapılsın mı?", detail: "Sorgu: \(q)\n\nBu metin DuckDuckGo'ya gönderilir.",

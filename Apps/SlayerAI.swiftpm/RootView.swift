@@ -357,6 +357,7 @@ struct SettingsSheet: View {
                 Section {
                     NavigationLink { MediaLibraryView() } label: { Label("Medya arşivi", systemImage: "photo.on.rectangle.angled") }
                     NavigationLink { HealthDashboardView() } label: { Label("Apple Sağlık", systemImage: "heart.text.square") }
+                    NavigationLink { AgentDashboard() } label: { Label("Görev merkezi", systemImage: "checklist") }
                     NavigationLink { RunnerSettingsView() } label: { Label("Python sunucusu", systemImage: "terminal") }
                     NavigationLink { GitHubSettingsView() } label: { Label("GitHub bağlantısı", systemImage: "chevron.left.forwardslash.chevron.right") }
                     Toggle("Web araması ve sayfa okuma", isOn: $web)
@@ -365,7 +366,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Araçlar")
                 } footer: {
-                    Text("Özel hafıza ve saat dışında asistan izin gerektiren araç eylemleri için önce sana sorar. Web araması DuckDuckGo üzerinden yapılır. Her sohbetin araç çubuğundan da değiştirilebilir.")
+                    Text("Özel hafıza ve saat dışında asistan izin gerektiren araç eylemleri için önce sana sorar. Web araması DuckDuckGo, akademik arama Crossref ve Europe PMC üzerinden yapılır. Her sohbetin araç çubuğundan da değiştirilebilir.")
                 }
                 Section {
                     ForEach(folderStore.folders) { f in

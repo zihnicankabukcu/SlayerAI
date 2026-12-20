@@ -1,0 +1,6 @@
+# Agent and scholarly research phase
+- Python Runner (Build 521) is optional. Hosting/deployment is deliberately deferred; a private HTTPS server and device setup are still necessary.
+- Task journal is conversation-scoped in the existing workspace, Agents/<conversation-UUID>.json. The same selected iCloud folder allows both devices to read it after sync. Local workspace remains local. Optimistic byte comparison prevents silent overwrite; conflicts must be resolved. Plan records are model-reported, not proof of successful work. No automatic replay or scheduled background loop.
+- The task center shows plans and returns to the originating conversation. Deep mode increases the per-response model step limit from 16 to 32 and can increase API expense. It is off by default.
+- Research searches Crossref and Europe PMC concurrently, only public topical queries, with per-call approval. No attachment or credential transmission to the indexes. Each returns independently marked metadata/errors; DOI duplicates should be merged. Abstracts are not full-text evidence and retractions, article type, methods and evidence quality require independent checking.
+- Existing tools, approval rules, Python runner, API routing, and RPG remain unchanged. No automatic migration or reading unrelated project plans into model context.
