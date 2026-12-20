@@ -29,6 +29,7 @@ struct ToolContext {
     var chats: [Conversation]  // aynı projedeki diğer sohbetler (proje dışı sohbette boş)
     var folders: [FolderRef] = []
     var memorySource = ""
+    var githubRepository = GitHubConnection.repository
 }
 
 /// Asistanın çağırabildiği araçlar. Hepsi cihazda çalışır; sonuçlar modele metin olarak geri verilir.
@@ -37,6 +38,8 @@ enum AssistantTools {
 
     static func definitions(settings: ToolSettings, hasFiles: Bool, inProject: Bool, folders: [String]) -> [AITool] {
         var tools = [AITool(name: "current_datetime", description: "Şu anki yerel tarih, saat ve saat dilimi.", schema: emptySchema)]
+        tools += LocalAgentTools.definitions.filter { settings.files || $0.name != "create_artifact" }
+        if GitHubConnection.enabled { tools += GitHubTools.definitions }
         if MemoryStore.enabled {
             tools.append(AITool(name: "memory_search", description: "Kendi iCloud hafızandaki güncel kayıtları ara. Boş query son kayıtları gösterir; category ile sınırlayabilir, offset ile devam edebilirsin. Kategori all tümü demektir. İzin gerekmez.",
                                 schema: #"{"type":"object","properties":{"query":{"type":"string"},"category":{"type":"string","enum":["all","profile","preference","project","history","knowledge","general"]},"offset":{"type":"integer","minimum":0}},"required":["query"]}"#))
@@ -71,7 +74,9 @@ enum AssistantTools {
                     schema: #"{"type":"object","properties":{"query":{"type":"string","description":"Aranacak kelimeler"}},"required":["query"]}"#))
             }
         }
-        if settings.folders && !folders.isEmpty {
+        if settings.folders {
+            tools.append(AITool(name: "connect_folder", description: "Kullanıcı erişim istiyorsa iPad/iPhone gerçek klasör seçicisini aç. Kullanıcı klasörü seçer, erişim yalnız seçilen klasöre verilir.", schema: emptySchema))
+            tools.append(AITool(name: "list_connected_folders", description: "Bağlı klasörlerin adlarını listele.", schema: emptySchema))
             let names = folders.joined(separator: ", ")
             tools.append(AITool(
                 name: "list_folder",
@@ -91,6 +96,12 @@ enum AssistantTools {
 
     static func title(for name: String) -> (label: String, icon: String) {
         switch name {
+        case "connect_folder": return ("Klasör bağlantısı", "folder.badge.plus")
+        case "list_connected_folders": return ("Bağlı klasörler", "folder")
+        case "calculate_integer": return ("Kesin hesap", "number")
+        case "random_integer": return ("Gerçek RNG", "dice")
+        case "create_artifact": return ("Dosya üretimi", "doc.badge.plus")
+        case let n where n.hasPrefix("github_"): return ("GitHub · " + String(n.dropFirst(7)), "chevron.left.forwardslash.chevron.right")
         case "web_search": return ("Web araması", "magnifyingglass")
         case "read_url": return ("Sayfa okuma", "globe")
         case "read_file": return ("Dosya okuma", "doc.text")
@@ -120,6 +131,17 @@ enum AssistantTools {
         let a = arguments(call)
         let offset = (a["offset"] as? Int) ?? Int((a["offset"] as? Double) ?? 0)
         switch call.name {
+        case "connect_folder":
+            guard ToolSettings.current.folders else { return "HATA: Klasör araçları kapalı." }
+            return await FolderConnectCenter.shared.request()
+        case "list_connected_folders":
+            return context.folders.isEmpty ? "Bağlı klasör yok. connect_folder ile seçici açılabilir." : context.folders.map(\.name).joined(separator: ", ")
+        case "calculate_integer":
+            return LocalAgentTools.calculate(a["a"] as? String ?? "", a["b"] as? String ?? "", a["operation"] as? String ?? "")
+        case "random_integer":
+            return LocalAgentTools.random(a)
+        case let n where n.hasPrefix("github_"):
+            return await GitHubTools.run(n, a, repository: context.githubRepository)
         case "current_datetime":
             return currentDateTime()
         case "memory_search":
@@ -170,7 +192,8 @@ enum AssistantTools {
     private static func folder(named name: String?, in context: ToolContext) -> FolderRef? {
         let n = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if n.isEmpty { return context.folders.count == 1 ? context.folders.first : nil }
-        return context.folders.first { $0.name.lowercased() == n } ?? context.folders.first { $0.name.lowercased().contains(n) }
+        let found = context.folders.filter { $0.name.lowercased() == n }
+        return found.count == 1 ? found.first : nil
     }
 
     // MARK: İzin istekleri
@@ -179,6 +202,12 @@ enum AssistantTools {
     static func approval(for call: AIToolCall, chat: String, context: ToolContext) -> ApprovalRequest? {
         let a = arguments(call)
         switch call.name {
+        case let n where n.hasPrefix("github_"):
+            let write = GitHubTools.writes.contains(n)
+            let details = ["branch", "path", "ref", "message", "title", "body", "sha", "content"].compactMap { k in (a[k] as? String).map { k + ": " + $0 } }.joined(separator: "\n")
+            return ApprovalRequest(title: write ? "GitHub değişikliği onaylansın mı?" : "GitHub deposu okunsun mu?",
+                                   detail: context.githubRepository + "\n" + details, chat: chat, icon: "chevron.left.forwardslash.chevron.right",
+                                   alwaysKey: write ? nil : "github:read:" + context.githubRepository, alwaysLabel: "Bu depoyu okumaya hep izin ver")
         case "web_search":
             let q = a["query"] as? String ?? ""
             return ApprovalRequest(title: "Web'de arama yapılsın mı?", detail: "Sorgu: \(q)\n\nBu metin DuckDuckGo'ya gönderilir.",

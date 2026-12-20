@@ -41,6 +41,7 @@ struct RootView: View {
     @EnvironmentObject private var app: AppState
     @ObservedObject private var ai = AssistantAI.engine
     @ObservedObject private var approvals = ApprovalCenter.shared
+    @ObservedObject private var folderConnect = FolderConnectCenter.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var columns: NavigationSplitViewVisibility = .automatic
 
@@ -55,6 +56,7 @@ struct RootView: View {
             Color.clear.sheet(item: Binding(get: { approvals.current }, set: { _ in })) { request in
                 ApprovalSheet(request: request)
             })
+        .background(Color.clear.sheet(isPresented: Binding(get: { folderConnect.isPresented }, set: { if !$0 { folderConnect.cancel() } })) { FolderConnectSheet() })
         .task {
             library.load()
             if app.route == nil && WorkspaceStore.shared.error == nil {
@@ -352,6 +354,7 @@ struct SettingsSheet: View {
                     Text("Dosyalar → iCloud Drive içinde SlayerAI adlı boş klasör oluştur ve seç. Uygulamayı tamamen kapatıp yeniden aç. Diğer cihazda aynı klasörü seç. İlk boş çalışma alanında yerel veriler kopyalanır; dolu çalışma alanı mevcut verileri kullanır, yerel kayıtlar silinmez. API anahtarları ve cihaz izinleri yerel kalır. Hafıza alanında asistan kendiliğinden okuyabilir ve yeni sürüm yazabilir. Diğer klasörler için izin kuralları değişmez.")
                 }
                 Section {
+                    NavigationLink { GitHubSettingsView() } label: { Label("GitHub bağlantısı", systemImage: "chevron.left.forwardslash.chevron.right") }
                     Toggle("Web araması ve sayfa okuma", isOn: $web)
                     Toggle("Dosyalar ve proje sohbetlerinde arama", isOn: $files)
                     Toggle("Klasör okuma/yazma", isOn: $foldersOn)
