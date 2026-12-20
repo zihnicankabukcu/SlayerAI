@@ -193,12 +193,12 @@ struct GameView: View {
                         case "SAHNE":
                             sceneCard(s)
                             if let r = s.lastReceipt, r.xpDelta != 0 || r.hpDelta != 0 || r.creditsDelta != 0 || r.locationChanged { receiptCard(r) }
-                            panel("Son olaylar", OriginsTheme.dim) { notes(s, ["WORLD", "MESSAGE", "ARRIVAL", "SUMMARY"]) }
+                            panel("Son olaylar", OriginsTheme.dim) { notes(s, ["MESSAGE", "SUMMARY"]) }
                         case "KARAKTER":
                             hud(s)
                             panel("Tanışılan / gözlemlenen", OriginsTheme.phosphor) {
                                 Text(s.knownNPCs.isEmpty ? "Henüz kayıt yok" : s.knownNPCs.joined(separator: " · ")).font(.callout)
-                                notes(s, ["RELATION", "VOICE", "NPC KNOWLEDGE", "SOCIAL"])
+                                notes(s, ["RELATION", "VOICE", "SOCIAL"])
                             }
                         case "EKONOMİ":
                             economyPane(s)
@@ -207,14 +207,8 @@ struct GameView: View {
                         case "GÖREVLER":
                             questsPane(s)
                         default:
-                            panel("GM log", OriginsTheme.gold) {
-                                ForEach(Array(s.dice.suffix(30))) { die in
-                                    Text("CHECK \(die.id) · \(die.subject) · \(die.value) · \(die.result)").font(.caption.monospaced())
-                                }
-                                if s.dice.isEmpty { Text("Henüz zar yok.").font(.caption).foregroundStyle(OriginsTheme.dim) }
-                            }
                             panel("Son kayıtlar", theme.accent2) {
-                                ForEach(Array(s.notes.suffix(30))) { n in
+                                ForEach(Array(s.notes.filter { ["CHRONICLE","SUMMARY","MECHANICS","CHECKPOINT","MESSAGE","SOCIAL","ECONOMY"].contains($0.category) }.suffix(30))) { n in
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text("TURN \(n.turn) · \(n.category)").font(.caption2.monospaced()).foregroundStyle(theme.accent2)
                                         Text(n.text).font(.callout).textSelection(.enabled)
@@ -243,17 +237,18 @@ struct GameView: View {
                 Spacer()
                 chip(open ? "PAZAR AÇIK" : "PAZAR YOK", open ? OriginsTheme.phosphor : OriginsTheme.dim)
             }
-            Text("Temel yiyecek, konut, standart medkit, ikmal ve onarım ücretsiz destektir. CR; lüks, hediye ve ileri ekipman içindir.")
+            Text(open ? "Mevcut erişim ve kaynaklar pazar tarafından belirlenir." : "Ticaret ve destek hakkında henüz doğrulanmış bilgi yok.")
                 .font(.caption).foregroundStyle(OriginsTheme.dim)
         }
         .onAppear { rpg.ensureBoard() }
 
         let vendors = RPGLiving.vendors(s)
-        panel(open ? "Pazar · yerindesin" : vendors.isEmpty ? "Pazar · erişim yok (fiyatlar bilgi amaçlı)" : "Pazar · VEGA üzerinden rezervasyon", OriginsTheme.phosphor) {
+        panel(open ? "Pazar · yerindesin" : vendors.isEmpty ? "Pazar · henüz keşfedilmedi" : "Pazar · VEGA üzerinden rezervasyon", OriginsTheme.phosphor) {
             if !open {
                 Text(vendors.isEmpty ? "Bir pazara gitmeden ya da bir satıcıyla iletişim kurmadan alışveriş yapamazsın." : "Satıcıya VEGA üzerinden ulaşıp ürün ayırtabilirsin; ödeme ve teslim pazarda.")
                     .font(.caption).foregroundStyle(OriginsTheme.dim)
             }
+            if open {
             ForEach(RPGEconomy.categoryOrder, id: \.self) { cat in
                 let items = RPGEconomy.catalog.filter { $0.category == cat }
                 DisclosureGroup {
@@ -264,6 +259,9 @@ struct GameView: View {
                     Text(cat).font(.system(size: 16, weight: .semibold)).foregroundStyle(OriginsTheme.text)
                 }
                 .tint(OriginsTheme.phosphor)
+            }
+            } else if !vendors.isEmpty {
+                Text("Satıcıyla ürün ve fiyat hakkında konuş; katalog yalnız fiziksel pazarda görünür.").font(.caption).foregroundStyle(OriginsTheme.dim)
             }
         }
 
@@ -466,10 +464,10 @@ struct GameView: View {
                 chip("DAY \(s.day)", theme.accent)
                 if s.combat { chip("ROUND \(s.round)", OriginsTheme.blood) }
                 Spacer()
-                Text("\(s.date) · \(RPGState.time(s.minute)) · \(s.block)")
+                Text(s.revealedDate == true ? "\(s.date) · \(RPGState.time(s.minute)) · \(s.block)" : "Tarih / saat bilinmiyor")
                     .font(.system(size: 12, weight: .semibold, design: .monospaced)).foregroundStyle(theme.accent2)
             }
-            Text(s.location)
+            Text(s.revealedLocation ?? "Konum henüz bilinmiyor")
                 .font(.system(size: 21, weight: .bold))
                 .foregroundStyle(OriginsTheme.text)
             HStack(spacing: 10) {
@@ -616,20 +614,9 @@ struct GameView: View {
 
     private func registries(_ s: RPGState) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            panel("Elara Voss", OriginsTheme.speakerColor("ELARA")) {
-                Text(s.knownNPCs.contains(where: { $0.lowercased().contains("elara") }) ? "Tanışıldı / gözlem kaydı mevcut" : "UNKNOWN").font(.callout)
-                notes(s, ["SOCIAL", "RELATION"], filter: "Elara")
-            }
-            panel("Doom Slayer", OriginsTheme.speakerColor("SLAYER")) {
-                Text(s.knownNPCs.contains(where: RPGEngine.isSlayer) ? "Gözlem kaydı mevcut" : "UNKNOWN").font(.callout)
-                notes(s, ["ARRIVAL", "SOCIAL"], filter: "Slayer")
-            }
             panel("Müttefikler ve ilişkiler", OriginsTheme.phosphor) {
                 Text(s.knownNPCs.isEmpty ? "Henüz kayıt yok" : s.knownNPCs.joined(separator: ", ")).font(.callout)
-                ForEach((s.actors ?? []).filter{(s.present ?? []).contains($0.name) && $0.state != "DORMANT"},id: \.id) { actor in
-                    Text(actor.name+" · "+actor.activity+(actor.hp.map{" · HP \($0)/\(actor.maxHP ?? $0)"} ?? "")).font(.caption)
-                }
-                notes(s, ["RELATION", "VOICE", "NPC KNOWLEDGE"])
+                notes(s, ["RELATION", "VOICE", "SOCIAL"])
             }
             panel("Düşmanlar / Nemesis", OriginsTheme.blood) {
                 Text(RPGEngine.visibleHostiles(s).isEmpty ? "Aktif hedef kaydı yok" : RPGEngine.visibleHostiles(s).joined(separator: ", ")).font(.callout)
@@ -638,7 +625,7 @@ struct GameView: View {
             panel("Görevler ve araştırma", Color(red: 0.70, green: 0.55, blue: 1.0)) { notes(s, ["RESEARCH", "PRODUCTION", "TRAINING"]) }
             panel("Yerleşkeler", Color(red: 0.45, green: 0.70, blue: 1.0)) { notes(s, ["SETTLEMENT", "FACTION", "SUPPORT"]) }
             panel("Paralel operasyonlar", Color(red: 0.45, green: 0.70, blue: 1.0)) { notes(s, ["OPERATION"]) }
-            panel("Yaşayan dünya ve raporlar", OriginsTheme.dim) { notes(s, ["WORLD", "MESSAGE", "TRANSIT", "ARRIVAL", "CUSTODY", "ECONOMY"]) }
+            panel("Yaşayan dünya ve raporlar", OriginsTheme.dim) { notes(s, ["MESSAGE", "ECONOMY"]) }
         }
     }
 
@@ -789,7 +776,7 @@ struct GameView: View {
                     .padding(12)
                     .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.accent2.opacity(0.35), lineWidth: 1))
-                if !draft.free.isEmpty { Stepper("Tahmini süre: \(draft.freeMinutes) dk", value: $draft.freeMinutes, in: 5...360, step: 5).font(.callout) }
+                if !draft.free.isEmpty { Stepper("Tahmini süre: \(draft.freeMinutes) dk", value: $draft.freeMinutes, in: 1...360, step: 1).font(.callout) }
             }
             panel("Öneriler", theme.accent) {
                 if s.choices.isEmpty { Text("Bu an için öneri yok; yukarıya kendi hamleni yaz.").font(.caption).foregroundStyle(OriginsTheme.dim) }

@@ -61,20 +61,22 @@ struct RPGActorInitiative: Codable {
 }
 enum RPGWorldLedger {
     // Intent and roll are saved before the model writes. No invented gear, access or orders to the player.
-    static func initiatives(_ s:RPGState) -> [RPGActorInitiative] {
+    static func initiatives(_ s:RPGState, through end:Int) -> [RPGActorInitiative] {
         let candidates=(s.actors ?? []).filter {
             $0.state=="ACTIVE" && (s.present ?? []).contains($0.name)
                 && $0.location==s.location && ($0.hp ?? 1)>0
+                && ($0.nextReview ?? (s.minute+30)) <= end
         }.sorted { a,b in
             let x=a.initiativeCount ?? 0,y=b.initiativeCount ?? 0
             return x==y ? a.id<b.id : x<y
         }
         return candidates.prefix(2).map { a in
             let ai=a.id=="N002" || a.id=="N035"
-            let stage=(a.initiativeCount ?? 0)%4
-            let physical=["Kendi güvenliği için görünür çevredeki mevcut ipucunu değerlendir.", "Mevcut kanıt ve kendi uzmanlığıyla bağımsız bir açıklama veya plan geliştir.", "Erişebildiği mevcut araç ya da bilgiyle plana uygun küçük bir somut hazırlık yap.", "Önceki hazırlığı gözden geçir; yeni gerçek kanıt veya uygulanabilir alternatif varsa onu kullan."]
-            let digital=["Sadece erişimi doğrulanmış mevcut veriyi incele.", "Önceki gözlemleri karşılaştır, bir hipotez kur veya belirsizliği açıkla.", "Mevcut bağlantıdan diğer erişilebilir aktörle bilgi karşılaştır.", "Önceki bulgunun güvenilirliğini yeniden değerlendir; yoktan yeni veri yaratma."]
-            return RPGActorInitiative(actorID:a.id,actorName:a.name,activity:(ai ? digital : physical)[stage],check:stage,value:Int.random(in:1...100),threshold:ai ? 35 : 45)
+            let stage=a.initiativeCount ?? 0
+            // A periodic review is not a mandatory dramatic beat. An actor may take
+            // ordinary actions without a check; this roll concerns a genuinely due effort.
+            let intent="Gündem: "+a.agenda+". Sınır: "+a.boundary+". Uygun gerçek bir girişim varsa değerlendir; yoksa mevcut işi sürdür."
+            return RPGActorInitiative(actorID:a.id,actorName:a.name,activity:intent,check:stage,value:Int.random(in:1...100),threshold:ai ? 35 : 45)
         }
     }
 

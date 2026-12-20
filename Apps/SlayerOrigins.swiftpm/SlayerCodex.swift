@@ -43,6 +43,16 @@ struct CodexCharacter {
         return body.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Snapshot only compact scenario data; legacy prose and menus are never sent.
+    func openingContext()->String {
+        let input=text("Acilis.txt",limit:14000)
+        let conditions=input.components(separatedBy:"## AÇILIŞ SAHNESİ").first ?? ""
+        let lines=conditions.components(separatedBy:.newlines).filter{!$0.isEmpty}
+        let essentials=lines.filter{$0.hasPrefix("R000 ") || $0.hasPrefix("ZORUNLU KRONOLOJİ:") || $0.hasPrefix("POST-HOME") || $0.hasPrefix("Sıra:") || $0.hasPrefix("Evden önce")}
+        if essentials.isEmpty {return String(conditions.prefix(4500))}
+        return String(essentials.joined(separator:"\n").prefix(5000))
+    }
+
     func characters() -> [CodexCharacter] {
         guard let files = try? FileManager.default.contentsOfDirectory(at: people, includingPropertiesForKeys: nil) else { return [] }
         return files.filter { $0.pathExtension.lowercased() == "txt" }.compactMap(Self.parse).sorted { $0.name < $1.name }
@@ -189,7 +199,8 @@ struct CodexCharacter {
         seed(kodeks.appendingPathComponent("Anlatici.txt"), CodexSeeds.narrator)
         seed(kodeks.appendingPathComponent("Oyuncu.txt"), CodexSeeds.player)
         seed(kodeks.appendingPathComponent("Dunya.txt"), CodexSeeds.world)
-        seed(kodeks.appendingPathComponent("Acilis.txt"), CodexSeeds.opening)
+        let openingData=Self.masterSection(master, start:"[B] ORIGIN/OPENING", end:"[B1]")
+        seed(kodeks.appendingPathComponent("Acilis.txt"), openingData.isEmpty ? CodexSeeds.opening : "# AÇILIŞ KOŞULLARI (GM ÖZEL)\n"+openingData)
 
         // SAVE1 kişilik veritabanı: "N003 | Elara Voss | rol | kişilik | değer | sınır | ses"
         for line in master.components(separatedBy: .newlines) {
@@ -212,6 +223,13 @@ struct CodexCharacter {
             """
             seed(people.appendingPathComponent(name + ".txt"), body)
         }
+    }
+
+    nonisolated static func masterSection(_ text:String, start:String, end:String)->String {
+        guard let begin=text.range(of:start) else {return ""}
+        let rest=text[begin.upperBound...]
+        let body=rest.range(of:"\n"+end).map{rest[..<$0.lowerBound]} ?? rest
+        return String(body).trimmingCharacters(in:.whitespacesAndNewlines)
     }
 
     nonisolated static func fileName(_ s: String) -> String {
@@ -337,7 +355,7 @@ enum NarrativeText {
             var line = raw.trimmingCharacters(in: .whitespaces)
             while let f = line.first, "-*•0123456789.)".contains(f) { line.removeFirst() }
             line = line.replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { continue }
+            guard !line.isEmpty, line.contains("|") else { continue }
             let f = line.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
             guard let title = f.first, title.count >= 3 else { continue }
             let minutes = f.count > 1 ? Int(f[1].filter(\.isNumber)) ?? 5 : 5
@@ -384,7 +402,7 @@ enum CodexSeeds {
     AI'LAR: VEGA ve Red Queen bedeni olmayan yapay zekâlardır; konsol, hoparlör ve ekranlardan konuşurlar, yürümezler.
     SÜREKLİLİK: Önceki sahneyi tekrar anlatma. Olmamış olay, oyuncu sözü ya da ortak geçmiş uydurma. Bilinmeyen bilinmez.
     BİLGİ: NPC'ler oyuncu hakkında yalnızca onun kendi söylediklerini ve gördüklerini bilir; adını ve mesleğini o söylemeden bilmezler.
-    BİÇİM: 3–6 akıcı paragraf; kesik kısa cümle dizilerinden kaçın. Konuşmalar ayrı satırda: AD: "söz" (ör. ELARA: "..."). Aynı cümleyi veya paragrafı asla tekrar yazma. Sayı, zar, HP, kural adı söyleme; NPC'ler istatistik konuşmaz.
+    BİÇİM: Doğal sahne uzunluğu; kısa diyalog kısa, önemli sahne geniş olabilir. Hazır menü ve zorunlu ilerleme yok. Konuşmalar ayrı satırda: AD: "söz" (ör. ELARA: "..."). Aynı cümleyi veya paragrafı asla tekrar yazma. Sayı, zar, HP, kural adı söyleme; NPC'ler istatistik konuşmaz.
     """
 
     static let player = """
@@ -408,33 +426,10 @@ enum CodexSeeds {
     """
 
     static let opening = """
-    # AÇILIŞ KRONOLOJİSİ (GM BİLGİSİ)
-    Sıra: Elara'nın laboratuvarı (VEGA ve Red Queen ilk andan aktif; DOOM SLAYER BURADA YOK, hiçbir temas yok) → laboratuvar dışı keşif ve ekipman bulma → en az iki ayrı düşman grubu (ilkinde Slayer yok; ikincisi büyük bir horde, Slayer ilk kez fiziksel olarak orada, kısa bakış/jest, sonra kendi yoluna gider) → Elara ile bağımsız bir ev bulmak → ilk sivil yerleşke → saha operasyonları.
-    Evden önce Elara dışında canlı dost/sivil yok. Ekipman (UAC tüfek, pompalı, tabanca, güvenlik zırhı, testere, iki balta, mühimmat, fener, telsiz, medkit) ancak gerçekten bulununca alınır; açılışta hiçbir şey yok.
-    İlk üç gün ayrıntılı, tehlikeli, gizemli; gereksiz kilit ve tekrar yok.
-
-    ## AÇILIŞ SAHNESİ
-    R-000 · Afrika · 4 Aralık 2036
-
-    Laboratuvarın cihazları rutin analiz sırasında çalışıyor. Floresan ışık tezgâhtaki cam malzemelere vuruyor. Bir an cihazların uğultusu kesiliyor. Sonra ışık bükülüyor; bildiğin laboratuvar yok oluyor.
-
-    R-001 · Mars · 17 Aralık 2149
-
-    Soğuk metal, mavi ekran ışıkları, kesik kesik çalışan bir havalandırma. Yerde devrilmiş bir sandalye, kırık cam, tezgâhta yarım kalmış bir analiz. Sarışın, dalgalı saçlı bir kadın elinde sıkıca tuttuğu bir cihazla sana dönüyor; gözleri yorgun, eli titriyor. Kapının ötesindeki koridordan uzak, metalik bir çarpma sesi geliyor, sonra sessizlik.
-
-    ELARA: "Kıpırdama. Ben Dr. Elara Voss. Beni duyabiliyor musun?"
-
-    VEGA: "Dr. Voss, boyutsal anomali sona erdi. Odada biyometrik olarak kayıtsız bir insan var. Kimliği hiçbir UAC veritabanında yok."
-
-    RED QUEEN: "Kayıtsız ve elleri boş. Silahlı olsaydı sesi çoktan kesilmişti. Yine de o kapıyı kilitli tutmanızı öneririm, doktor. Koridordaki şey hâlâ orada."
-
-    Adını, mesleğini, laboratuvardaki son anını hatırlıyorsun. Ötesi karanlık. Kadın cevap vermeni bekliyor.
-
-    ## İLK SEÇENEKLER
-    Elara'ya kim olduğunu söyle ve nerede olduğunu sor | 0 | YOK | Elara Voss
-    Laboratuvarı ve çevreni dikkatle incele | 5 | YOK |
-    Hoparlörlerdeki seslere (VEGA ve Red Queen) seslen | 0 | YOK | VEGA
-    Koridordan gelen sese kulak ver, kapıya yaklaşma | 2 | DÜŞÜK |
+    # AÇILIŞ KOŞULLARI (GM ÖZEL)
+    Asıl kampanya başlangıcı SAVE1 ve kullanıcı tarafından düzenlenen bu dosyadan gelir.
+    Açılış koşullarını sabit sahne, hazır replik, zorunlu hareket ya da menüye dönüştürme.
+    Oyuncu yalnız kendi geçmişini kısmen hatırlar; yeni dünyanın adını, tarihini ve kişilerini keşfeder.
     """
 
     /// Ana karakterler için ek ayrıntı (SAVE1 V12.6 [B]/[C]/[D1]'den damıtıldı).

@@ -99,11 +99,11 @@ enum RPGEconomy {
     static let categoryOrder = ["Silah", "Zırh", "Kalkan", "Mühimmat", "Sağlık", "Bakım", "Booster", "Teknoloji", "Gıda", "Ev", "Hediye"]
 
     // MARK: Pazar durumu
-    static let marketWords = ["pazar", "market", "s18", "dükkan", "dukkan", "mağaza", "magaza", "yerleşke", "yerleske", "çarşı", "carsi", "ikmal", "depo"]
+    static let marketWords = ["pazar", "market", "dükkan", "dukkan", "mağaza", "magaza", "çarşı", "carsi"]
     static func marketOpen(_ s: RPGState) -> Bool {
         guard !s.combat else { return false }
         let l = RPGCodex.norm(s.location)
-        return marketWords.contains { l.contains(RPGCodex.norm($0)) }
+        return s.revealedLocation != nil && marketWords.contains { l.contains(RPGCodex.norm($0)) }
     }
 
     /// K_market: normal 1; bolluk 0.80–0.95; kıtlık 1.05–1.25. Felaket döneminde silah/booster kıt.
