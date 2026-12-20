@@ -57,6 +57,8 @@ enum AssistantTools {
                 schema: #"{"type":"object","properties":{"url":{"type":"string","description":"http veya https adresi"},"offset":{"type":"integer","description":"Okumaya başlanacak karakter sırası (varsayılan 0)"}},"required":["url"]}"#))
         }
         if settings.files {
+            tools.append(AITool(name: "media_search", description: "Özel medya arşivinde dosya adı, tür, OCR, transkripsiyon ve önceki analiz metinlerini ara.", schema: #"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#))
+            tools.append(AITool(name: "media_read", description: "media_search ile bulunan UUID için arşiv metinlerini ve önceki model yanıtlarını oku; görüntünün kendisi değildir.", schema: #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#))
             if hasFiles {
                 tools.append(AITool(
                     name: "list_files",
@@ -109,6 +111,7 @@ enum AssistantTools {
         case "search_chats": return ("Sohbet arama", "text.magnifyingglass")
         case "memory_search": return ("Hafıza arama", "brain")
         case "memory_write": return ("Hafıza güncelleme", "brain")
+        case "media_search", "media_read": return ("Medya arşivi", "photo.on.rectangle.angled")
         case "current_datetime": return ("Tarih ve saat", "clock")
         case "list_folder": return ("Klasör listesi", "folder")
         case "read_folder_file": return ("Klasörden okuma", "doc.text.magnifyingglass")
@@ -162,6 +165,12 @@ enum AssistantTools {
         case "read_url":
             guard let u = (a["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty else { return "HATA: url gerekli." }
             return await readURL(u, offset: offset)
+        case "media_search":
+            guard ToolSettings.current.files else { return "HATA: Dosya araçları kapalı." }
+            return MediaArchive.search(a["query"] as? String ?? "")
+        case "media_read":
+            guard ToolSettings.current.files, let id = UUID(uuidString: a["id"] as? String ?? "") else { return "HATA: Medya ID veya izin geçersiz." }
+            return MediaArchive.read(id)
         case "list_files":
             return listFiles(context)
         case "read_file":
@@ -218,6 +227,8 @@ enum AssistantTools {
             let site = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
             return ApprovalRequest(title: "Bu sayfa açılsın mı?", detail: raw, chat: chat, icon: "globe",
                                    alwaysKey: site.isEmpty ? nil : "host:" + site, alwaysLabel: "\(site) için hep izin ver")
+        case "media_search", "media_read":
+            return ApprovalRequest(title: "Medya arşivi okunsun mu?", detail: "Arşiv aramaları ve bulunan analiz metinleri seçilen yapay zekâ sağlayıcısına gönderilebilir.", chat: chat, icon: "photo.on.rectangle.angled", alwaysKey: "media:read", alwaysLabel: "Medya arşivi okumaya hep izin ver")
         case "list_files", "read_file":
             let n = a["name"] as? String ?? "tüm dosyalar"
             return ApprovalRequest(title: "Sohbet/proje dosyası okunsun mu?", detail: n, chat: chat, icon: "doc.text",
@@ -363,7 +374,7 @@ enum AssistantTools {
         guard !context.files.isEmpty else { return "Henüz dosya yok." }
         return context.files.map { s in
             let kind: String
-            switch s.file.kind { case .image: kind = "görsel"; case .pdf: kind = "PDF"; case .text: kind = "metin" }
+            switch s.file.kind { case .image: kind = "görsel"; case .pdf: kind = "PDF"; case .text: kind = "metin"; case .video: kind = "video"; case .audio: kind = "ses" }
             return "- \(s.file.name) · \(kind) · \(FileStore.sizeText(s.file.size)) · \(s.scope)"
         }.joined(separator: "\n")
     }
@@ -377,7 +388,7 @@ enum AssistantTools {
             return "HATA: Birden fazla eşleşme var: " + found.map { $0.file.name }.joined(separator: ", ")
         }
         let file = first.file
-        if file.kind == .image { return "Bu bir görsel; metne çevrilemez. Görseli kullanıcı yeni gönderdiyse mesajda zaten görürsün; yoksa kullanıcıdan yeniden göndermesini iste." }
+        if file.kind == .image || file.kind == .video || file.kind == .audio { return MediaArchive.read(file.id) }
         guard let text = FileStore.extractText(file) else { return "HATA: \(file.name) okunamadı." }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "HATA: \(file.name) içinde metin yok (taranmış PDF olabilir)." }
         return slice(text, offset: offset, limit: 20_000, header: "\(file.name) · \(first.scope)")

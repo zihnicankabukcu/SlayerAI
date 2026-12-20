@@ -32,6 +32,7 @@ private struct ChatBody: View {
     @State private var importing = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var filesSheet = false
+    @State private var mediaSheet = false
     @State private var notice = ""
 
     private var conversation: Conversation? { library.conversation(conversationID) }
@@ -69,6 +70,7 @@ private struct ChatBody: View {
         }
         .onChange(of: photoItems) { _, items in loadPhotos(items) }
         .sheet(isPresented: $filesSheet) { ChatFilesSheet(conversationID: conversationID) }
+        .sheet(isPresented: $mediaSheet) { NavigationStack { MediaLibraryView(onAttach: { a in pending.append(a); mediaSheet = false }) } }
     }
 
     // MARK: Mesaj listesi
@@ -186,10 +188,12 @@ private struct ChatBody: View {
             HStack(alignment: .bottom, spacing: 10) {
                 Button { importing = true } label: { Image(systemName: "paperclip").font(.system(size: 22)) }
                     .disabled(editing != nil || runner.busy).accessibilityLabel("Dosya ekle")
-                PhotosPicker(selection: $photoItems, maxSelectionCount: 6, matching: .images) {
+                Button { mediaSheet = true } label: { Image(systemName: "photo.on.rectangle.angled").font(.system(size: 21)) }
+                    .disabled(editing != nil || runner.busy).accessibilityLabel("Arşivden ekle")
+                PhotosPicker(selection: $photoItems, maxSelectionCount: 6, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
                     Image(systemName: "photo").font(.system(size: 21))
                 }
-                .disabled(editing != nil || runner.busy).accessibilityLabel("Fotoğraf ekle")
+                .disabled(editing != nil || runner.busy).accessibilityLabel("Fotoğraf veya video ekle")
 
                 TextField("Mesaj yaz…", text: $prompt, axis: .vertical)
                     .lineLimit(1...8)
@@ -269,7 +273,10 @@ private struct ChatBody: View {
             for item in items {
                 guard let data = try? await item.loadTransferable(type: Data.self) else { notice = "Fotoğraf okunamadı."; continue }
                 let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
-                do { pending.append(try FileStore.importData(data, name: "Fotoğraf \(f.string(from: Date())).jpg")) }
+                let type = item.supportedContentTypes.first(where: { $0.conforms(to: .movie) || $0.conforms(to: .image) })
+                let video = type?.conforms(to: .movie) == true
+                let ext = type?.preferredFilenameExtension ?? (video ? "mov" : "jpg")
+                do { pending.append(try FileStore.importData(data, name: (video ? "Video " : "Fotoğraf ") + f.string(from: Date()) + "." + ext)) }
                 catch { notice = error.localizedDescription }
             }
             photoItems = []
@@ -488,7 +495,7 @@ struct ChatFilesSheet: View {
                     for url in urls {
                         do {
                             let a = try FileStore.importFile(from: url)
-                            if a.kind == .image { FileStore.remove([a]); error = "Görseller bağlam dosyası olamaz; mesaja ekle."; continue }
+                            if a.kind == .image || a.kind == .video || a.kind == .audio { FileStore.remove([a]); error = "Görseller bağlam dosyası olamaz; mesaja ekle."; continue }
                             library.update(conversationID) { $0.files.append(a) }
                         } catch { self.error = error.localizedDescription }
                     }

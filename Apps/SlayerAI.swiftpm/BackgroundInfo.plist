@@ -4,4 +4,5 @@
 <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>com.zihnicankabukcu.slayerai.chat.*</string></array>
 <key>NSHealthShareUsageDescription</key><string>SLAYER AI sağlık panelinde seçtiğin aktivite ve sağlık ölçümlerini cihazda incelemek için.</string>
 <key>NSHealthUpdateUsageDescription</key><string>Senin doğruladığın kilo ve su kayıtlarını Apple Sağlık'a kaydetmek için.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Seçtiğin ses veya videodaki konuşmayı cihaz üzerinde yazıya çevirmek için.</string>
 </dict></plist>

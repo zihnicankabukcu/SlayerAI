@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import PDFKit
+import UniformTypeIdentifiers
 
 // MARK: - Dosya deposu
 
@@ -10,10 +11,10 @@ enum FileError: LocalizedError {
     case unreadable(String)
     var errorDescription: String? {
         switch self {
-        case .tooBig(let n): return "\(n) çok büyük (en çok 20 MB)."
+        case .tooBig(let n): return "\(n) çok büyük (en çok 100 MB medya / 20 MB belge)."
         case .unsupported(let n):
             let ext = (n as NSString).pathExtension
-            return TextExtractor.hint(for: ext) ?? "\(n) okunamayan bir dosya türü. Metin, kod, CSV, JSON, PDF, Word (.docx), Excel (.xlsx) ve görsel desteklenir."
+            return TextExtractor.hint(for: ext) ?? "\(n) okunamayan bir dosya türü. Metin, kod, CSV, JSON, PDF, Word (.docx), Excel (.xlsx) görsel, video ve ses desteklenir."
         case .unreadable(let n): return "\(n) okunamadı."
         }
     }
@@ -36,22 +37,45 @@ enum FileStore {
     static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "tiff", "bmp"]
 
     static func url(for a: Attachment) -> URL { filesDir.appendingPathComponent(a.stored) }
-    static func data(for a: Attachment) -> Data? { try? WorkspaceStore.read(url(for: a)) }
+    static func data(for a: Attachment) -> Data? {
+        if let data = try? WorkspaceStore.read(url(for: a)) { return data }
+        guard let e = MediaArchive.entry(a.id), let original = try? MediaArchive.originalData(e) else { return nil }
+        switch a.kind {
+        case .image: return UIImage(data: original).flatMap { resized($0).jpegData(compressionQuality: 0.82) }
+        case .text:
+            let ext = (e.originalName as NSString).pathExtension.lowercased()
+            if ext == "docx" || ext == "xlsx" {
+                return (ext == "docx" ? Office.docxText(original) : Office.xlsxText(original)).map { Data($0.utf8) }
+            }
+            return original
+        case .pdf: return original
+        case .audio, .video: return nil
+        }
+    }
 
     static func importFile(from url: URL) throws -> Attachment {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else { throw FileError.unreadable(url.lastPathComponent) }
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > MediaArchive.mediaLimit { throw FileError.tooBig(url.lastPathComponent) }
+        guard let data = try? WorkspaceStore.read(url) else { throw FileError.unreadable(url.lastPathComponent) }
         return try importData(data, name: url.lastPathComponent)
     }
 
     static func importData(_ data: Data, name: String) throws -> Attachment {
         guard WorkspaceStore.shared.error == nil else { throw WorkspaceError("Çalışma alanı bağlı değil.") }
-        guard data.count <= 20_000_000 else { throw FileError.tooBig(name) }
+        
         let ns = name as NSString
         let ext = ns.pathExtension.lowercased()
         let base = ns.deletingPathExtension
         let id = UUID().uuidString
+        let media = imageExtensions.contains(ext) || MediaArchive.videoExtensions.contains(ext) || MediaArchive.audioExtensions.contains(ext)
+        guard data.count <= (media ? MediaArchive.mediaLimit : 20_000_000) else { throw FileError.tooBig(name) }
+        func archived(_ a: Attachment) throws -> Attachment { try MediaArchive.save(data, name: name, attachment: a); return a }
+        if MediaArchive.videoExtensions.contains(ext) || MediaArchive.audioExtensions.contains(ext) {
+            let video = MediaArchive.videoExtensions.contains(ext)
+            let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? (video ? "video/mp4" : "audio/mpeg")
+            return try archived(Attachment(name: name, kind: video ? .video : .audio, mime: mime, stored: id + "." + ext, size: data.count))
+        }
 
         if imageExtensions.contains(ext) {
             guard let image = UIImage(data: data), let jpeg = resized(image).jpegData(compressionQuality: 0.82) else {
@@ -59,20 +83,20 @@ enum FileStore {
             }
             let stored = id + ".jpg"
             try WorkspaceStore.write(jpeg, to: filesDir.appendingPathComponent(stored), compare: true)
-            return Attachment(name: base + ".jpg", kind: .image, mime: "image/jpeg", stored: stored, size: jpeg.count)
+            return try archived(Attachment(name: base + ".jpg", kind: .image, mime: "image/jpeg", stored: stored, size: jpeg.count))
         }
         if ext == "pdf" {
             guard PDFDocument(data: data) != nil else { throw FileError.unreadable(name) }
             let stored = id + ".pdf"
             try WorkspaceStore.write(data, to: filesDir.appendingPathComponent(stored), compare: true)
-            return Attachment(name: name, kind: .pdf, mime: "application/pdf", stored: stored, size: data.count)
+            return try archived(Attachment(name: name, kind: .pdf, mime: "application/pdf", stored: stored, size: data.count))
         }
         if ext == "docx" || ext == "xlsx" {
             guard let text = ext == "docx" ? Office.docxText(data) : Office.xlsxText(data) else { throw FileError.unreadable(name) }
             let bytes = Data(text.utf8)
             let stored = id + ".txt"
             try WorkspaceStore.write(bytes, to: filesDir.appendingPathComponent(stored), compare: true)
-            return Attachment(name: name, kind: .text, mime: "text/plain", stored: stored, size: bytes.count)
+            return try archived(Attachment(name: name, kind: .text, mime: "text/plain", stored: stored, size: bytes.count))
         }
         if TextExtractor.unreadable.contains(ext) { throw FileError.unsupported(name) }
         // Bilinen metin uzantıları ya da içeriği metin olan her şey.
@@ -80,13 +104,13 @@ enum FileStore {
         guard decode(data) != nil else { throw FileError.unreadable(name) }
         let stored = ext.isEmpty ? id : id + "." + ext
         try WorkspaceStore.write(data, to: filesDir.appendingPathComponent(stored), compare: true)
-        return Attachment(name: name, kind: .text, mime: "text/plain", stored: stored, size: data.count)
+        return try archived(Attachment(name: name, kind: .text, mime: "text/plain", stored: stored, size: data.count))
     }
 
     static func remove(_ files: [Attachment]) {
         // Paylaşılan çalışma alanında diğer cihazların referansları henüz gelmemiş olabilir.
         guard !WorkspaceStore.shared.cloud else { return }
-        for a in files { try? FileManager.default.removeItem(at: url(for: a)) }
+        for a in files where MediaArchive.entry(a.id) == nil { try? FileManager.default.removeItem(at: url(for: a)) }
     }
 
     static func decode(_ data: Data) -> String? {
@@ -100,11 +124,13 @@ enum FileStore {
         switch a.kind {
         case .text: return data(for: a).flatMap(decode)
         case .pdf: return data(for: a).flatMap { PDFDocument(data: $0)?.string }
-        case .image: return nil
+        case .image: return MediaArchive.text(a.id, "ocr.txt")
+        case .video, .audio: return MediaArchive.text(a.id, "transcript.txt")
         }
     }
 
     static func thumbnail(for a: Attachment) -> UIImage? {
+        if a.kind == .video, let frame = MediaArchive.frames(a.id).first, let d = MediaArchive.frameData(a.id, frame) { return UIImage(data: d) }
         guard a.kind == .image, let d = data(for: a) else { return nil }
         return UIImage(data: d)
     }
@@ -205,7 +231,7 @@ enum FileStore {
 
     /// Hiçbir yerde kullanılmayan, bir günden eski dosyaları temizler (düzenlenen/silinen mesajların ekleri).
     private func sweepOrphans() {
-        var used = Set<String>()
+        var used = Set(MediaArchive.entries().map { $0.attachment.stored })
         for p in projects { p.files.forEach { used.insert($0.stored) } }
         for c in conversations {
             c.files.forEach { used.insert($0.stored) }

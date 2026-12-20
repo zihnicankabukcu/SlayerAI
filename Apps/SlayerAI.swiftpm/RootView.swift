@@ -355,6 +355,7 @@ struct SettingsSheet: View {
                     Text("Dosyalar → iCloud Drive içinde SlayerAI adlı boş klasör oluştur ve seç. Uygulamayı tamamen kapatıp yeniden aç. Diğer cihazda aynı klasörü seç. İlk boş çalışma alanında yerel veriler kopyalanır; dolu çalışma alanı mevcut verileri kullanır, yerel kayıtlar silinmez. API anahtarları ve cihaz izinleri yerel kalır. Hafıza alanında asistan kendiliğinden okuyabilir ve yeni sürüm yazabilir. Diğer klasörler için izin kuralları değişmez.")
                 }
                 Section {
+                    NavigationLink { MediaLibraryView() } label: { Label("Medya arşivi", systemImage: "photo.on.rectangle.angled") }
                     NavigationLink { HealthDashboardView() } label: { Label("Apple Sağlık", systemImage: "heart.text.square") }
                     NavigationLink { GitHubSettingsView() } label: { Label("GitHub bağlantısı", systemImage: "chevron.left.forwardslash.chevron.right") }
                     Toggle("Web araması ve sayfa okuma", isOn: $web)

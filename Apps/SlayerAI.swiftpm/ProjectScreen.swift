@@ -71,7 +71,7 @@ struct ProjectScreen: View {
                     for url in urls {
                         do {
                             let a = try FileStore.importFile(from: url)
-                            if a.kind == .image { FileStore.remove([a]); error = "Görseller proje dosyası olamaz; sohbette mesaja ekle."; continue }
+                            if a.kind == .image || a.kind == .video || a.kind == .audio { FileStore.remove([a]); error = "Görseller proje dosyası olamaz; sohbette mesaja ekle."; continue }
                             library.updateProject(projectID) { $0.files.append(a) }
                         } catch { self.error = error.localizedDescription }
                     }

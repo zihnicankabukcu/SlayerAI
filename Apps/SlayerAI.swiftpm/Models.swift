@@ -1,7 +1,7 @@
 import Foundation
 
 enum AttachmentKind: String, Codable {
-    case image, pdf, text
+    case image, pdf, text, video, audio
 }
 
 /// Mesaja, sohbete ya da projeye eklenen dosya. Baytlar `FileStore.filesDir` altında `stored` adıyla durur.
