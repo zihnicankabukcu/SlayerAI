@@ -100,6 +100,8 @@ struct AIClient {
 
         // Sağlayıcı bir parametreyi reddederse o parametre düşürülüp tekrar denenir.
         var flags = RequestFlags(provider: provider, effort: options.effort)
+        // Bazı OpenAI modelleri araçlarla birlikte muhakemeyi kabul etmez; bir kez öğrenilince sonraki isteklerde baştan kapatılır.
+        if provider == .openai && !options.tools.isEmpty && NoReasoningModels.contains(options.model) { flags.toolEffort = "none" }
         var bytes: URLSession.AsyncBytes
         var attempt = 0
         while true {
@@ -110,7 +112,10 @@ struct AIClient {
             if (200..<300).contains(http.statusCode) { bytes = b; break }
             var body = ""
             for try await line in b.lines { body += line; if body.count > 3000 { break } }
-            if http.statusCode == 400, attempt < 4, flags.relax(for: body.lowercased()) { continue }
+            if http.statusCode == 400, attempt < 5, flags.relax(for: body.lowercased(), usesTools: !options.tools.isEmpty) {
+                if provider == .openai && flags.toolEffort == "none" { NoReasoningModels.insert(options.model) }
+                continue
+            }
             throw AIError.message(Self.describe(provider: provider, status: http.statusCode, body: body))
         }
 
@@ -138,6 +143,7 @@ struct AIClient {
     struct RequestFlags {
         var temperature = false          // hiçbir sağlayıcıya varsayılan olarak gönderilmez
         var effort: String?
+        var toolEffort: String?          // OpenAI: araç kullanılırken reasoning_effort
         var includeUsage: Bool
         var completionTokensKey: String  // "max_tokens" ya da "max_completion_tokens"
 
@@ -148,7 +154,11 @@ struct AIClient {
         }
 
         /// Hata metnine bakarak sorunlu parametreyi gevşetir; değişiklik yapıldıysa true.
-        mutating func relax(for body: String) -> Bool {
+        mutating func relax(for body: String, usesTools: Bool = false) -> Bool {
+            if body.contains("reasoning_effort") {
+                if toolEffort == "none" { toolEffort = nil; return true }
+                if toolEffort == nil && usesTools && body.contains("none") && body.contains("function tools") { toolEffort = "none"; return true }
+            }
             if effort != nil && (body.contains("effort") || body.contains("output_config")) { effort = nil; return true }
             if includeUsage && body.contains("stream_options") { includeUsage = false; return true }
             if completionTokensKey == "max_tokens" && body.contains("max_completion_tokens") { completionTokensKey = "max_completion_tokens"; return true }
@@ -199,6 +209,7 @@ struct AIClient {
             let provider = self.provider
             body["messages"] = [["role": "system", "content": system]] + messages.flatMap { Self.openAIMessages($0, provider: provider) }
             if flags.includeUsage { body["stream_options"] = ["include_usage": true] }
+            if let e = flags.toolEffort, usesTools { body["reasoning_effort"] = e }
             if usesTools {
                 body["tools"] = toolObjects(options.tools)
                 if options.noTools { body["tool_choice"] = "none" }
@@ -390,4 +401,13 @@ struct AIClient {
                        "yardimci olamam", "bunu yazamam", "bu icerigi yazamam", "bu istegi yerine getiremem"]
         return markers.contains { t.contains($0) }
     }
+}
+
+
+/// Araç çağrısında muhakemenin kapatılması gereken OpenAI modelleri (çalışma süresince hatırlanır).
+enum NoReasoningModels {
+    private static let lock = NSLock()
+    private static var models = Set<String>()
+    static func contains(_ m: String) -> Bool { lock.lock(); defer { lock.unlock() }; return models.contains(m) }
+    static func insert(_ m: String) { lock.lock(); defer { lock.unlock() }; models.insert(m) }
 }
