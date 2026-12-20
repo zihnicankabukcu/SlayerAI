@@ -116,8 +116,8 @@ enum AssistantTools {
         case "python_run", "python_status", "python_cancel": return ("Python sunucusu", "terminal")
         case "analyze_table": return ("Tablo analizi", "tablecells")
         case "memory_history": return ("Hafıza geçmişi", "clock.arrow.circlepath")
-        case "self_check":
-            return SelfCheck.report(SelfCheck.run())
+        case "self_check": return ("Sistem denetimi", "stethoscope")
+        case "audit_current_run": return ("Araç denetimi", "checklist")
         case "analyze_numbers": return ("İstatistik / regresyon", "chart.xyaxis.line")
         case "random_integer": return ("Gerçek RNG", "dice")
         case "create_artifact": return ("Dosya üretimi", "doc.badge.plus")
@@ -164,6 +164,8 @@ enum AssistantTools {
         case "analyze_table":
             guard ToolSettings.current.folders, let ref = folder(named: a["folder"] as? String, in: context), let path = a["path"] as? String, !path.isEmpty else { return "HATA: Bağlı klasör ve path gerekli." }
             return FolderTools.analyzeTable(ref, path: path, arguments: a)
+        case "self_check":
+            return SelfCheck.report(SelfCheck.run())
         case "analyze_numbers":
             return ScientificTools.run(a)
         case "research_papers":
