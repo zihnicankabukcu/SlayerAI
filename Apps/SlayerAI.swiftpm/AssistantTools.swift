@@ -43,6 +43,7 @@ enum AssistantTools {
     static func definitions(settings: ToolSettings, hasFiles: Bool, inProject: Bool, folders: [String]) -> [AITool] {
         var tools = [AITool(name: "current_datetime", description: "Şu anki yerel tarih, saat ve saat dilimi.", schema: emptySchema)]
         tools.append(ScientificTools.definition)
+        tools += SelfCheck.definitions
         tools += TaskJournal.definitions
         if settings.web { tools.append(ResearchTools.definition) }
         if RunnerConnection.config != nil { tools += RunnerTools.definitions }
@@ -115,6 +116,8 @@ enum AssistantTools {
         case "python_run", "python_status", "python_cancel": return ("Python sunucusu", "terminal")
         case "analyze_table": return ("Tablo analizi", "tablecells")
         case "memory_history": return ("Hafıza geçmişi", "clock.arrow.circlepath")
+        case "self_check":
+            return SelfCheck.report(SelfCheck.run())
         case "analyze_numbers": return ("İstatistik / regresyon", "chart.xyaxis.line")
         case "random_integer": return ("Gerçek RNG", "dice")
         case "create_artifact": return ("Dosya üretimi", "doc.badge.plus")

@@ -358,6 +358,7 @@ struct SettingsSheet: View {
                     NavigationLink { MediaLibraryView() } label: { Label("Medya arşivi", systemImage: "photo.on.rectangle.angled") }
                     NavigationLink { HealthDashboardView() } label: { Label("Apple Sağlık", systemImage: "heart.text.square") }
                     NavigationLink { AgentDashboard() } label: { Label("Görev merkezi", systemImage: "checklist") }
+                    NavigationLink { SelfCheckView() } label: { Label("Sistem denetimi", systemImage: "stethoscope") }
                     NavigationLink { RunnerSettingsView() } label: { Label("Python sunucusu", systemImage: "terminal") }
                     NavigationLink { GitHubSettingsView() } label: { Label("GitHub bağlantısı", systemImage: "chevron.left.forwardslash.chevron.right") }
                     Toggle("Web araması ve sayfa okuma", isOn: $web)

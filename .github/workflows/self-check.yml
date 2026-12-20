@@ -1,0 +1,28 @@
+name: Self-check fixtures
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Apps/SlayerAI.swiftpm/SelfCheck.swift'
+      - 'Apps/SlayerAI.swiftpm/LocalAgentTools.swift'
+      - 'Apps/SlayerAI.swiftpm/TableTools.swift'
+      - 'Apps/SlayerAI.swiftpm/ScientificTools.swift'
+      - 'Tests/SelfCheckFixtures.swift'
+      - '.github/workflows/self-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile and execute local checks
+        run: |
+          for f in SelfCheck TableTools ScientificTools; do
+            sed '/^import SlayerKit$/d' "Apps/SlayerAI.swiftpm/$f.swift" > "$RUNNER_TEMP/$f.swift"
+          done
+          { echo 'import Foundation'; sed -n '/^enum LocalAgentTools/,$p' Apps/SlayerAI.swiftpm/LocalAgentTools.swift; } > "$RUNNER_TEMP/LocalAgentTools.swift"
+          swiftc -parse-as-library -swift-version 5 "$RUNNER_TEMP/SelfCheck.swift" "$RUNNER_TEMP/TableTools.swift" "$RUNNER_TEMP/ScientificTools.swift" "$RUNNER_TEMP/LocalAgentTools.swift" Tests/SelfCheckFixtures.swift -o "$RUNNER_TEMP/self-check"
+          "$RUNNER_TEMP/self-check"
