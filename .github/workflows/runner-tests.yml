@@ -1,0 +1,19 @@
+name: Python runner tests
+on:
+  push:
+    branches: [main]
+    paths: ['Services/PythonRunner/**', '.github/workflows/runner-tests.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker pull python:3.12-slim
+      - run: python3 -m unittest -v
+        working-directory: Services/PythonRunner
+        env:
+          SLAYER_DOCKER_TEST: "1"

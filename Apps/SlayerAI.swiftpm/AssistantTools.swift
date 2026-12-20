@@ -32,6 +32,7 @@ struct ToolContext {
     var projectID: UUID? = nil
     var allChats: [Conversation] = []
     var githubRepository = GitHubConnection.repository
+    var runnerConfig = RunnerConnection.config
 }
 
 /// Asistanın çağırabildiği araçlar. Hepsi cihazda çalışır; sonuçlar modele metin olarak geri verilir.
@@ -41,6 +42,7 @@ enum AssistantTools {
     static func definitions(settings: ToolSettings, hasFiles: Bool, inProject: Bool, folders: [String]) -> [AITool] {
         var tools = [AITool(name: "current_datetime", description: "Şu anki yerel tarih, saat ve saat dilimi.", schema: emptySchema)]
         tools.append(ScientificTools.definition)
+        if RunnerConnection.config != nil { tools += RunnerTools.definitions }
         tools += LocalAgentTools.definitions.filter { settings.files || $0.name != "create_artifact" }
         if GitHubConnection.enabled { tools += GitHubTools.definitions }
         if MemoryStore.enabled {
@@ -105,6 +107,7 @@ enum AssistantTools {
         case "connect_folder": return ("Klasör bağlantısı", "folder.badge.plus")
         case "list_connected_folders": return ("Bağlı klasörler", "folder")
         case "calculate_integer": return ("Kesin hesap", "number")
+        case "python_run", "python_status", "python_cancel": return ("Python sunucusu", "terminal")
         case "analyze_numbers": return ("İstatistik / regresyon", "chart.xyaxis.line")
         case "random_integer": return ("Gerçek RNG", "dice")
         case "create_artifact": return ("Dosya üretimi", "doc.badge.plus")
@@ -144,6 +147,8 @@ enum AssistantTools {
             return await FolderConnectCenter.shared.request()
         case "list_connected_folders":
             return context.folders.isEmpty ? "Bağlı klasör yok. connect_folder ile seçici açılabilir." : context.folders.map(\.name).joined(separator: ", ")
+        case "python_run", "python_status", "python_cancel":
+            return await RunnerTools.run(call.name,a,config:context.runnerConfig)
         case "analyze_numbers":
             return ScientificTools.run(a)
         case "calculate_integer":
@@ -225,6 +230,10 @@ enum AssistantTools {
             return ApprovalRequest(title: n == "github_testflight_dispatch" ? "TestFlight derlemesi ve yükleme başlatılsın mı?" : n == "github_merge_pr" ? "İncelenen PR ana dala birleştirilsin mi?" : write ? "GitHub değişikliği onaylansın mı?" : "GitHub deposu okunsun mu?",
                                    detail: context.githubRepository + "\n" + details, chat: chat, icon: "chevron.left.forwardslash.chevron.right",
                                    alwaysKey: write ? nil : "github:read:" + context.githubRepository, alwaysLabel: "Bu depoyu okumaya hep izin ver")
+        case "python_run", "python_status", "python_cancel":
+            let endpoint = context.runnerConfig?.endpoint.absoluteString ?? "Bağlı değil"
+            let detail = call.name == "python_run" ? (a["code"] as? String ?? "") : (a["id"] as? String ?? "")
+            return ApprovalRequest(title: call.name == "python_run" ? "Python kodu sunucuya gönderilsin mi?" : call.name == "python_cancel" ? "Python görevi iptal edilsin mi?" : "Python görevi sonucu okunsun mu?", detail: endpoint + "\n\n" + detail, chat: chat, icon:"terminal", alwaysKey:nil, alwaysLabel:"")
         case "web_search":
             let q = a["query"] as? String ?? ""
             return ApprovalRequest(title: "Web'de arama yapılsın mı?", detail: "Sorgu: \(q)\n\nBu metin DuckDuckGo'ya gönderilir.",
