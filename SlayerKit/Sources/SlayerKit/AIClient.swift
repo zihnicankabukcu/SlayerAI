@@ -7,7 +7,7 @@ public enum AIPart: Sendable {
     case text(String)
     case image(Data, mime: String)
     case pdf(Data, name: String)
-    /// Claude düşünme bloğu (JSON). Araç turlarında bir sonraki istekte aynen geri gönderilmesi gerekir.
+    /// Sağlayıcıya ait ham bağlam bloğu (Claude thinking / Responses output item); araç turlarında aynen geri gönderilir.
     case thinking(json: String)
     /// Modelin istediği araç çağrısı. `input` JSON metni; `extra` sağlayıcıya özel ek alan (JSON) ya da nil.
     case toolUse(id: String, name: String, input: String, extra: String?)
@@ -98,6 +98,13 @@ struct AIClient {
         guard !key.isEmpty else { throw AIError.message("\(provider.title) API anahtarı girilmemiş (Ayarlar › Yapay zekâ).") }
         guard !options.model.isEmpty else { throw AIError.message("\(provider.title) için model seçilmemiş (Ayarlar › Yapay zekâ).") }
 
+        // GPT-6'nın Chat Completions uç noktası, muhakeme + function tools birleşimini
+        // reddedebilir. Araçlı sohbeti (son, araçsız yanıt turu dahil) Responses'ta tut.
+        if provider == .openai, options.model.lowercased().hasPrefix("gpt-6"), !options.tools.isEmpty {
+            return try await streamResponses(system: system, messages: messages, options: options,
+                                             onText: onText)
+        }
+
         // Sağlayıcı bir parametreyi reddederse o parametre düşürülüp tekrar denenir.
         var flags = RequestFlags(provider: provider, effort: options.effort)
         // Bazı OpenAI modelleri araçlarla birlikte muhakemeyi kabul etmez; bir kez öğrenilince sonraki isteklerde baştan kapatılır.
@@ -136,6 +143,160 @@ struct AIClient {
             throw AIError.message("Model cevap yazmadan önce düşünme bütçesini bitirdi. Düşünme eforunu düşür ya da tekrar dene.")
         }
         return result
+    }
+
+    // MARK: OpenAI Responses (GPT-6 araç döngüsü)
+
+    /// Responses girişinde araç sonuçları ayrı item'lardır. Önceki turdan gelen
+    /// ham output item'ları (şifreli reasoning dahil) sıralarıyla tekrar gönderilir.
+    static func responsesItems(_ m: AIMessage) -> [[String: Any]] {
+        let replay = m.parts.compactMap { part -> [String: Any]? in
+            guard case .thinking(let json) = part else { return nil }
+            let item = jsonObject(json)
+            return item["type"] == nil ? nil : item
+        }
+        // AIEngine aynı zamanda kullanıcıya gösterilen metin ve araç çağrılarını
+        // ekler. Ham Responses item'ları mevcutsa bunları ikinci kez göndermeyiz.
+        if m.role == .assistant, !replay.isEmpty { return replay }
+
+        if m.parts.count == 1, case .text(let t) = m.parts[0] {
+            return [["role": m.role.rawValue, "content": t]]
+        }
+        var items: [[String: Any]] = []
+        var content: [[String: Any]] = []
+        func flush() {
+            guard !content.isEmpty else { return }
+            items.append(["role": m.role.rawValue, "content": content])
+            content = []
+        }
+        for part in m.parts {
+            switch part {
+            case .text(let t):
+                content.append(["type": m.role == .assistant ? "output_text" : "input_text", "text": t])
+            case .image(let d, let mime):
+                content.append(["type": "input_image", "image_url": "data:\(mime);base64,\(d.base64EncodedString())", "detail": "auto"])
+            case .pdf(let d, let name):
+                content.append(["type": "input_file", "filename": name, "file_data": "data:application/pdf;base64,\(d.base64EncodedString())"])
+            case .toolUse(let id, let name, let input, _):
+                flush()
+                items.append(["type": "function_call", "call_id": id, "name": name, "arguments": input])
+            case .toolResult(let id, _, let result):
+                flush()
+                items.append(["type": "function_call_output", "call_id": id, "output": result])
+            case .thinking: break
+            }
+        }
+        flush()
+        return items
+    }
+
+    private func streamResponses(system: String, messages: [AIMessage], options: Options,
+                                 onText: (String) -> Void) async throws -> Result {
+        var request = URLRequest(url: URL(string: "https://api.openai.com/v1/responses")!, timeoutInterval: 240)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let input = [["role": "developer", "content": system] as [String: Any]]
+            + messages.flatMap(Self.responsesItems)
+        let definitions = options.tools.map { t -> [String: Any] in
+            let schema = Self.jsonObject(t.schema)
+            return ["type": "function", "name": t.name, "description": t.description,
+                    "parameters": schema.isEmpty ? ["type": "object", "properties": [String: Any]()] : schema,
+                    "strict": false]
+        }
+        var body: [String: Any] = [
+            "model": options.model, "input": input, "stream": true,
+            "max_output_tokens": options.maxTokens, "store": false,
+            "include": ["reasoning.encrypted_content"],
+            "tools": definitions, "tool_choice": options.noTools ? "none" : "auto"
+        ]
+        if let effort = options.effort { body["reasoning"] = ["effort": effort] }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw AIError.message("Sunucudan geçersiz yanıt.") }
+        guard (200..<300).contains(http.statusCode) else {
+            var detail = ""
+            for try await line in bytes.lines { detail += line; if detail.count > 3000 { break } }
+            throw AIError.message(Self.describe(provider: provider, status: http.statusCode, body: detail))
+        }
+
+        var result = Result()
+        var terminal = false
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { continue }
+            let kind = obj["type"] as? String ?? ""
+            switch kind {
+            case "response.output_text.delta":
+                result.text += obj["delta"] as? String ?? ""
+                onText(result.text)
+            case "response.refusal.delta":
+                result.refused = true
+            case "response.completed", "response.incomplete", "response.failed":
+                guard let final = obj["response"] as? [String: Any] else {
+                    throw AIError.message("Responses API: son yanıt okunamadı.")
+                }
+                Self.parseResponsesFinal(final, into: &result)
+                if let error = result.error { throw AIError.message("Responses API: " + error) }
+                if kind == "response.failed" {
+                    throw AIError.message(result.error ?? "Responses API: model isteği başarısız.")
+                }
+                if kind == "response.incomplete" {
+                    // Eksik bir araç çağrısını hiçbir zaman çalıştırma.
+                    if result.stopReason == "max_tokens" && result.calls.isEmpty && !result.text.isEmpty {
+                        terminal = true
+                    } else {
+                        throw AIError.message("Responses API: yanıt tamamlanmadı (\(result.stopReason ?? "bilinmeyen neden")).")
+                    }
+                } else { terminal = true }
+                onText(result.text)
+            case "error":
+                let detail = obj["message"] as? String ?? (obj["error"] as? [String: Any])?["message"] as? String ?? "bilinmeyen hata"
+                throw AIError.message("Responses API: " + detail)
+            default: break
+            }
+            if terminal { break }
+        }
+        guard terminal else { throw AIError.message("Responses API akışı tamamlanmadan kesildi; araçlar çalıştırılmadı.") }
+        if options.noTools && !result.calls.isEmpty { throw AIError.message("Responses API: kapalı araç turunda çağrı döndü.") }
+        return result
+    }
+
+    static func parseResponsesFinal(_ final: [String: Any], into r: inout Result) {
+        r.calls = [:]
+        r.thinking = [:]
+        var texts: [String] = []
+        for (index, item) in (final["output"] as? [[String: Any]] ?? []).enumerated() {
+            // Tüm output item'ları tek tek ve orijinal sırada saklanır.
+            r.thinking[index] = item
+            switch item["type"] as? String {
+            case "function_call":
+                guard let id = item["call_id"] as? String, !id.isEmpty,
+                      let name = item["name"] as? String, !name.isEmpty,
+                      let arguments = item["arguments"] as? String else {
+                    r.error = "Geçersiz function_call item."
+                    continue
+                }
+                r.calls[index] = Partial(id: id, name: name, json: arguments)
+            case "message":
+                for part in item["content"] as? [[String: Any]] ?? [] {
+                    if part["type"] as? String == "output_text", let t = part["text"] as? String { texts.append(t) }
+                    if part["type"] as? String == "refusal" { r.refused = true }
+                }
+            default: break
+            }
+        }
+        r.text = texts.joined(separator: "\n\n")
+        if let u = final["usage"] as? [String: Any] {
+            r.usage.input = u["input_tokens"] as? Int ?? 0
+            r.usage.output = u["output_tokens"] as? Int ?? 0
+            r.usage.cached = (u["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
+        }
+        r.stopReason = (final["incomplete_details"] as? [String: Any])?["reason"] as? String ?? final["status"] as? String
+        if let error = final["error"] as? [String: Any] { r.error = error["message"] as? String ?? "bilinmeyen hata" }
     }
 
     // MARK: İstek
