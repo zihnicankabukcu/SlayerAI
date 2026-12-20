@@ -108,6 +108,8 @@ private final class SheetParser: NSObject, XMLParserDelegate {
     let shared: [String]
     var rows: [[Int: String]] = []
     private var row: [Int: String] = [:]
+    private var rowNumber = 0
+    var rowNumbers: [Int] = []
     private var column = 0, type = "", value = "", inline = ""
     private var inV = false, inT = false
 
@@ -121,7 +123,7 @@ private final class SheetParser: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         switch elementName {
-        case "row": row = [:]
+        case "row": row = [:]; rowNumber = Int(attributeDict["r"] ?? "") ?? (rowNumber + 1)
         case "c":
             column = Self.columnIndex(attributeDict["r"] ?? "")
             type = attributeDict["t"] ?? ""
@@ -146,6 +148,7 @@ private final class SheetParser: NSObject, XMLParserDelegate {
             if !text.isEmpty { row[column] = text }
         case "row":
             rows.append(row)
+            rowNumbers.append(rowNumber)
         default: break
         }
     }
@@ -203,13 +206,15 @@ enum Office {
             let p = SheetParser(shared: shared)
             let parser = XMLParser(data: d)
             parser.delegate = p
-            parser.parse()
-            out.append("## \(sheet.name)")
-            for row in p.rows.prefix(5000) {
-                let width = min((row.keys.max() ?? -1) + 1, 80)
-                out.append((0..<width).map { row[$0] ?? "" }.joined(separator: "\t"))
+            guard parser.parse() else { return nil }
+            out.append("## \(sheet.name) (R = kaynak satır numarası; formüller varsa saklanan değerler)")
+            for (index, row) in p.rows.prefix(20000).enumerated() {
+                let actualWidth = (row.keys.max() ?? -1) + 1
+                let width = min(actualWidth, 1024)
+                let line = (0..<width).map { row[$0] ?? "" }.joined(separator: "\t")
+                out.append("R\(p.rowNumbers[index])\t" + line + (actualWidth > width ? "\t[ek sütunlar kesildi]" : ""))
             }
-            if p.rows.count > 5000 { out.append("[… \(p.rows.count - 5000) satır daha]") }
+            if p.rows.count > 20000 { out.append("[… \(p.rows.count - 20000) satır daha]") }
         }
         return out.joined(separator: "\n")
     }

@@ -7,6 +7,7 @@ enum FolderTools {
     private static func withRoot<T>(_ ref: FolderRef, _ body: (URL) -> T) -> T? {
         var stale = false
         guard let url = try? URL(resolvingBookmarkData: ref.bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+        guard !stale else { return nil }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         return body(url)
@@ -45,8 +46,21 @@ enum FolderTools {
             let ext = url.pathExtension.lowercased()
             if let hint = TextExtractor.hint(for: ext) { return "HATA: " + hint }
             if FileStore.imageExtensions.contains(ext) { return "HATA: Görseller metin olarak okunamaz." }
+            if (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true,
+               let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus,
+               status == .notDownloaded {
+                do { try FileManager.default.startDownloadingUbiquitousItem(at: url) }
+                catch { return "HATA: iCloud indirme başlatılamadı: \(error.localizedDescription)" }
+                return "HATA: iCloud indirmesi başlatıldı; dosya hazır olduğunda tekrar oku. Henüz okunmadı."
+            }
             guard FileManager.default.fileExists(atPath: url.path) else { return "HATA: Dosya yok: \(path)" }
-            guard let text = TextExtractor.extract(url: url) else {
+            var error: NSError?
+            var extracted: String?
+            NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &error) { coordinated in
+                extracted = TextExtractor.extract(url: coordinated)
+            }
+            if let error { return "HATA: Dosya koordinasyonu: \(error.localizedDescription)" }
+            guard let text = extracted else {
                 return "HATA: Dosya okunamadı (iCloud'da indirilmemiş ya da desteklenmeyen biçim olabilir)."
             }
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "HATA: Dosyada okunabilir metin yok." }
@@ -74,7 +88,14 @@ enum FolderTools {
             if existed && !overwrite { return "HATA: Dosya zaten var. Üzerine yazmak için overwrite=true ver (ayrıca izin sorulur)." }
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try data.write(to: url, options: .atomic)
+                var coordinationError: NSError?
+                var writeError: Error?
+                NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: overwrite ? .forReplacing : [], error: &coordinationError) { coordinated in
+                    do { try data.write(to: coordinated, options: overwrite ? .atomic : .withoutOverwriting) }
+                    catch { writeError = error }
+                }
+                if let coordinationError { throw coordinationError }
+                if let writeError { throw writeError }
                 return "Yazıldı: \(ref.name)/\(path) (\(FileStore.sizeText(data.count)))" + (existed ? " — mevcut dosyanın üzerine." : ".")
             } catch {
                 return "HATA: Yazılamadı: \(error.localizedDescription)"

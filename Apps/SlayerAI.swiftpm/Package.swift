@@ -29,7 +29,8 @@ let package = Package(
                 .landscapeRight,
                 .landscapeLeft,
                 .portraitUpsideDown(.when(deviceFamilies: [.pad]))
-            ]
+            ],
+            additionalInfoPlistContentFilePath: "BackgroundInfo.plist"
         )
     ],
     dependencies: [
@@ -42,6 +43,7 @@ let package = Package(
                 .product(name: "SlayerKit", package: "SlayerKit")
             ],
             path: ".",
+            exclude: ["BackgroundInfo.plist", "Health.entitlements"],
             swiftSettings: [
                 .enableUpcomingFeature("BareSlashRegexLiterals")
             ]

@@ -58,6 +58,7 @@ struct RootView: View {
             })
         .background(Color.clear.sheet(isPresented: Binding(get: { folderConnect.isPresented }, set: { if !$0 { folderConnect.cancel() } })) { FolderConnectSheet() })
         .task {
+            HealthDashboard.shared.restoreObservers()
             library.load()
             if app.route == nil && WorkspaceStore.shared.error == nil {
                 if let latest = library.conversations.max(by: { $0.updatedAt < $1.updatedAt }) {
@@ -354,6 +355,7 @@ struct SettingsSheet: View {
                     Text("Dosyalar → iCloud Drive içinde SlayerAI adlı boş klasör oluştur ve seç. Uygulamayı tamamen kapatıp yeniden aç. Diğer cihazda aynı klasörü seç. İlk boş çalışma alanında yerel veriler kopyalanır; dolu çalışma alanı mevcut verileri kullanır, yerel kayıtlar silinmez. API anahtarları ve cihaz izinleri yerel kalır. Hafıza alanında asistan kendiliğinden okuyabilir ve yeni sürüm yazabilir. Diğer klasörler için izin kuralları değişmez.")
                 }
                 Section {
+                    NavigationLink { HealthDashboardView() } label: { Label("Apple Sağlık", systemImage: "heart.text.square") }
                     NavigationLink { GitHubSettingsView() } label: { Label("GitHub bağlantısı", systemImage: "chevron.left.forwardslash.chevron.right") }
                     Toggle("Web araması ve sayfa okuma", isOn: $web)
                     Toggle("Dosyalar ve proje sohbetlerinde arama", isOn: $files)
@@ -376,7 +378,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Klasörler")
                 } footer: {
-                    Text("Yalnız burada eklediğin klasörlere erişilir. Okuma için her seferinde (ya da klasör başına \"hep\") izin sorulur; yazma her zaman sorulur.")
+                    Text("Yalnız burada eklediğin klasörlere erişilir. Okuma ve yeni metin dosyası üretme için seçili klasöre kalıcı izin verilebilir. Üzerine yazma ayrı onay ister.")
                 }
                 Section {
                     if approvals.granted.isEmpty {

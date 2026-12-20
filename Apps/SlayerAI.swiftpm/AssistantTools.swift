@@ -84,11 +84,11 @@ enum AssistantTools {
                 schema: #"{"type":"object","properties":{"folder":{"type":"string","description":"Klasör adı"},"path":{"type":"string","description":"Klasör içi alt yol (boş = kök)"}},"required":["folder"]}"#))
             tools.append(AITool(
                 name: "read_folder_file",
-                description: "İzinli bir klasördeki dosyanın metnini okur (metin, kod, CSV, JSON, PDF, .docx, .xlsx). Numbers/Pages dosyaları okunamaz; kullanıcı dışa aktarmalı. Uzun dosyalarda offset ile devam et.",
+                description: "İzinli bir klasördeki dosyanın metnini okur (metin, kod, CSV, JSON, PDF, .docx, .xlsx). Native Numbers/Pages dosyaları için Excel/CSV/TSV/PDF dışa aktarımı gerekir. iCloud indirme bekliyorsa bunu açıkça bildir. Uzun dosyalarda offset ile devam et.",
                 schema: #"{"type":"object","properties":{"folder":{"type":"string"},"path":{"type":"string","description":"Klasör içi dosya yolu"},"offset":{"type":"integer"}},"required":["folder","path"]}"#))
             tools.append(AITool(
                 name: "write_folder_file",
-                description: "İzinli bir klasöre metin dosyası yazar (.txt, .md, .csv, .json …). Her yazma için kullanıcıdan ayrıca onay istenir. Tablo için .csv yaz; Numbers ve Excel açabilir. Var olan dosyanın üzerine yazmak için overwrite=true gerekir.",
+                description: "İzinli bir klasöre metin dosyası yazar (.txt, .md, .csv, .json …). Yeni dosya için seçilen klasöre kalıcı izin verilebilir; mevcut dosyanın üzerine yazma her zaman ayrı onay ister. Tablo için .csv yaz; Numbers ve Excel açabilir. Var olan dosyanın üzerine yazmak için overwrite=true gerekir.",
                 schema: #"{"type":"object","properties":{"folder":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"},"overwrite":{"type":"boolean"}},"required":["folder","path","content"]}"#))
         }
         return tools
@@ -229,8 +229,8 @@ enum AssistantTools {
             guard let ref = folder(named: a["folder"] as? String, in: context) else { return nil }
             let path = a["path"] as? String ?? ""
             return ApprovalRequest(title: call.name == "list_folder" ? "Klasör listelensin mi?" : "Klasörden dosya okunsun mu?",
-                                   detail: "\(ref.name)/\(path)", chat: chat, icon: "folder",
-                                   alwaysKey: "folder:read:" + ref.name, alwaysLabel: "\(ref.name) klasörünü okumaya hep izin ver")
+                                   detail: "\(ref.name)/\(path)\nDosya içeriği seçilen model sağlayıcısına iletilebilir.", chat: chat, icon: "folder",
+                                   alwaysKey: "folder:read:" + ref.id.uuidString, alwaysLabel: "\(ref.name) klasörünü okumaya hep izin ver")
         case "write_folder_file":
             guard let ref = folder(named: a["folder"] as? String, in: context) else { return nil }
             let path = a["path"] as? String ?? ""
@@ -240,7 +240,8 @@ enum AssistantTools {
             let note = exists ? (overwrite ? "⚠️ Mevcut dosyanın ÜZERİNE YAZILACAK." : "Dosya zaten var; yazılamayacak (overwrite yok).") : "Yeni dosya oluşturulacak."
             return ApprovalRequest(title: "Klasöre dosya yazılsın mı?",
                                    detail: "\(ref.name)/\(path)\n\(note)\n\n" + String(content.prefix(1200)) + (content.count > 1200 ? "\n[…]" : ""),
-                                   chat: chat, icon: "square.and.pencil", alwaysKey: nil)
+                                   chat: chat, icon: "square.and.pencil", alwaysKey: (!exists && !overwrite) ? "folder:create:" + ref.id.uuidString : nil,
+                                   alwaysLabel: "Bu klasörde yeni dosya oluşturmaya hep izin ver")
         default:
             return nil
         }

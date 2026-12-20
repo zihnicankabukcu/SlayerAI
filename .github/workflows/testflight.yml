@@ -75,6 +75,11 @@ jobs:
 
           SCHEME=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("workspace") or d.get("project"))["schemes"][0])' "$RUNNER_TEMP/schemes.json")
 
+          SIGN_ARGS=(DEVELOPMENT_TEAM=Q67D2ZZ94B CODE_SIGN_STYLE=Automatic)
+          if [[ "${{ matrix.app }}" == "SlayerAI" ]]; then
+            SIGN_ARGS+=("CODE_SIGN_ENTITLEMENTS=$PWD/Health.entitlements")
+          fi
+
           xcodebuild \
             -skipPackagePluginValidation -skipMacroValidation \
             -scheme "$SCHEME" \
@@ -85,11 +90,21 @@ jobs:
             -authenticationKeyPath "$KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            DEVELOPMENT_TEAM=Q67D2ZZ94B \
-            CODE_SIGN_STYLE=Automatic \
+            "${SIGN_ARGS[@]}" \
             CODE_SIGN_IDENTITY=- \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             archive
+
+          if [[ "${{ matrix.app }}" == "SlayerAI" ]]; then
+            APP_PATH=$(find "$RUNNER_TEMP/SlayerAI.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)
+            test -n "$APP_PATH"
+            /usr/libexec/PlistBuddy -c "Print :BGTaskSchedulerPermittedIdentifiers:0" "$APP_PATH/Info.plist" | grep -Fx 'com.zihnicankabukcu.slayerai.chat.*'
+            /usr/libexec/PlistBuddy -c "Print :NSHealthShareUsageDescription" "$APP_PATH/Info.plist" >/dev/null
+            /usr/libexec/PlistBuddy -c "Print :NSHealthUpdateUsageDescription" "$APP_PATH/Info.plist" >/dev/null
+            codesign -d --entitlements :- "$APP_PATH" > "$RUNNER_TEMP/health-signed.plist" 2>/dev/null
+            /usr/libexec/PlistBuddy -c "Print :com.apple.developer.healthkit" "$RUNNER_TEMP/health-signed.plist" | grep -Fx true
+            /usr/libexec/PlistBuddy -c "Print :com.apple.developer.healthkit.background-delivery" "$RUNNER_TEMP/health-signed.plist" | grep -Fx true
+          fi
 
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<'EOF'
           <?xml version="1.0" encoding="UTF-8"?>

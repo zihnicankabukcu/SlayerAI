@@ -87,12 +87,16 @@ struct ApprovalRequest: Identifiable {
         UserDefaults.standard.set(granted, forKey: storeKey)
     }
 
-    static func label(for key: String) -> String {
+    @MainActor static func label(for key: String) -> String {
         if key == "web:search" { return "Web araması" }
         if key.hasPrefix("host:") { return "Web sitesi okuma: " + key.dropFirst(5) }
         if key == "files:read" { return "Sohbet ve proje dosyalarını okuma" }
         if key == "chats:search" { return "Proje sohbetlerinde arama" }
-        if key.hasPrefix("folder:read:") { return "Klasör okuma: " + key.dropFirst(12) }
+        if key.hasPrefix("folder:read:") || key.hasPrefix("folder:create:") {
+            let raw = key.split(separator: ":").last.map(String.init) ?? ""
+            let name = FolderStore.shared.folders.first(where: { $0.id.uuidString == raw })?.name ?? raw
+            return (key.hasPrefix("folder:create:") ? "Klasörde yeni dosya: " : "Klasör okuma: ") + name
+        }
         return key
     }
 }
@@ -182,6 +186,8 @@ struct FolderRef: Codable, Identifiable, Equatable {
 
     func remove(_ id: UUID) {
         folders.removeAll { $0.id == id }
+        ApprovalCenter.shared.revoke("folder:read:" + id.uuidString)
+        ApprovalCenter.shared.revoke("folder:create:" + id.uuidString)
         save()
     }
 
