@@ -35,6 +35,8 @@ struct ChatMessage: Codable, Identifiable, Equatable {
     var date: Date? = Date()
     var attachments: [Attachment]? = nil
     var tools: [ToolRecord]? = nil
+    // Optional for backward-compatible imported and synced conversations.
+    var interfaceDrafts: [String: InterfaceDraft]? = nil
 }
 
 struct Conversation: Codable, Identifiable, Equatable {
@@ -58,3 +60,4 @@ struct Project: Codable, Identifiable, Equatable {
     var files: [Attachment] = []       // projedeki her sohbetin bağlamındaki dosyalar
     var createdAt = Date()
 }
+

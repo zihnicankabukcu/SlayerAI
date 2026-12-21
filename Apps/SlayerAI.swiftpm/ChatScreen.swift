@@ -112,7 +112,13 @@ private struct ChatBody: View {
                             busy: runner.busy,
                             onEdit: { beginEdit(m) },
                             onRetry: { runner.retry() },
-                            onDelete: { runner.deleteMessage(m.id) })
+                            onDelete: { runner.deleteMessage(m.id) },
+                            interfaceActive: m.role == "AI" && m.id == messages.last?.id && !m.text.hasSuffix(" [durduruldu]") && !runner.busy && editing == nil && pending.isEmpty,
+                            onInterfaceDraft: { panel, draft in runner.saveInterfaceDraft(messageID: m.id, panelID: panel, draft: draft) },
+                            onInterfaceSend: { panel, action, draft in
+                                guard editing == nil, pending.isEmpty else { return false }
+                                return runner.submitInterface(messageID: m.id, panelID: panel, actionID: action, draft: draft)
+                            })
                         .id(m.id)
                     }
                     if runner.busy { liveSection }
@@ -146,7 +152,7 @@ private struct ChatBody: View {
                         .font(.footnote).foregroundStyle(AssistantTheme.dim)
                 }
             } else {
-                MarkdownView(text: runner.streaming).textSelection(.enabled)
+                AssistantMessageContent(text: runner.streaming, streaming: true)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
@@ -318,6 +324,9 @@ private struct MessageRow: View {
     var onEdit: () -> Void
     var onRetry: () -> Void
     var onDelete: () -> Void
+    var interfaceActive: Bool
+    var onInterfaceDraft: (String, InterfaceDraft) -> Void
+    var onInterfaceSend: (String, String, InterfaceDraft) -> Bool
     @State private var copied = false
     @State private var exportSheet = false
     @ObservedObject private var speaker = Speaker.shared
@@ -338,7 +347,8 @@ private struct MessageRow: View {
                         if isUser {
                             Text(verbatim: message.text).lineSpacing(4).textSelection(.enabled)
                         } else {
-                            MarkdownView(text: message.text).textSelection(.enabled)
+                            AssistantMessageContent(text: message.text, sourceID: message.id, active: interfaceActive, drafts: message.interfaceDrafts ?? [:],
+                                                    onDraft: onInterfaceDraft, onSend: onInterfaceSend)
                         }
                     }
                 }
@@ -546,3 +556,4 @@ struct ChatFilesSheet: View {
         .preferredColorScheme(.dark)
     }
 }
+

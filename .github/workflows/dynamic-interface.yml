@@ -1,0 +1,28 @@
+name: Dynamic interface fixtures
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Apps/SlayerAI.swiftpm/DynamicInterface.swift'
+      - 'Apps/SlayerAI.swiftpm/DynamicInterfaceView.swift'
+      - 'Apps/SlayerAI.swiftpm/ChatScreen.swift'
+      - 'Apps/SlayerAI.swiftpm/ChatRunner.swift'
+      - 'Apps/SlayerAI.swiftpm/Models.swift'
+      - 'Apps/SlayerAI.swiftpm/ScientificExpression.swift'
+      - 'Tests/DynamicInterfaceFixtures.swift'
+      - '.github/workflows/dynamic-interface.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  protocol-fixtures:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Compile and execute native format fixtures
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/DynamicInterface.swift Apps/SlayerAI.swiftpm/ScientificExpression.swift Tests/DynamicInterfaceFixtures.swift -o "$RUNNER_TEMP/interface-check"
+          "$RUNNER_TEMP/interface-check"

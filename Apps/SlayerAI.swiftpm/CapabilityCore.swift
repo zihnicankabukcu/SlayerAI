@@ -22,6 +22,7 @@ enum CapabilityCore {
             return "\(title) · \(active.isEmpty ? "KAPALI/BAĞLANTI YOK" : active.joined(separator: ", "))"
         }
         return "SLAYER AI · ETKİN YETENEK KAYDI\nModel: \(model)\nBellek: \(memory)\n" + rows.joined(separator: "\n") +
-            "\n\nEtkin araç, başarılı canlı işlem kanıtı değildir. Onay ve hesap yetkisi ayrıca uygulanır. Apple Sağlık yerel paneldir; sağlayıcıya otomatik aktarılmaz. Native Numbers okuma/yazma, kesintisiz cihaz arka planı, web sayfasında tıklama/oturum açma, görsel/video üretimi, sınırsız üçüncü taraf bağlantısı ve temel modeli yeniden eğitme bu envanterde doğrulanmış değildir.\nTüm etkin araçlar (\(enabled.count)): " + enabled.sorted().joined(separator: ", ")
+            "\n\nYerel sohbet ekranları: slayer-ui v1 (seçimler, sıralı işlemler, alanlar, grafik, tablo ve kısıtlı yerel formüller). Yalnız açık gönderim normal kullanıcı mesajına dönüşür; araç onayları geçerlidir.\nEtkin araç, başarılı canlı işlem kanıtı değildir. Onay ve hesap yetkisi ayrıca uygulanır. Apple Sağlık yerel paneldir; sağlayıcıya otomatik aktarılmaz. Native Numbers okuma/yazma, kesintisiz cihaz arka planı, web sayfasında tıklama/oturum açma, görsel/video üretimi, sınırsız üçüncü taraf bağlantısı ve temel modeli yeniden eğitme bu envanterde doğrulanmış değildir.\nTüm etkin araçlar (\(enabled.count)): " + enabled.sorted().joined(separator: ", ")
     }
 }
+
