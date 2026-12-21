@@ -154,7 +154,57 @@ private final class SheetParser: NSObject, XMLParserDelegate {
     }
 }
 
+private final class SlideTextParser: NSObject, XMLParserDelegate {
+    var text = ""
+    private var inText = false
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String]) {
+        if elementName == "a:t" { inText = true }
+    }
+    func parser(_ parser: XMLParser, foundCharacters string: String) { if inText { text += string } }
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        if elementName == "a:t" { inText = false }
+        if elementName == "a:p" { text += "\n" }
+    }
+}
+
 enum Office {
+    /// Presentation-order text boxes only; embedded images, charts and notes are not extracted.
+    static func pptxText(_ data: Data) -> String? {
+        guard let zip = ZipArchive(data: data), let main = zip.data(for: "ppt/presentation.xml"),
+              let rel = zip.data(for: "ppt/_rels/presentation.xml.rels") else { return nil }
+        func attributes(_ data: Data, _ name: String) -> [[String: String]]? {
+            let c = AttributeCollector(name: name), parser = XMLParser(data: data)
+            parser.delegate = c
+            return parser.parse() ? c.found : nil
+        }
+        guard let ids = attributes(main, "p:sldId"), !ids.isEmpty, let rs = attributes(rel, "Relationship") else { return nil }
+        var targets: [String: String] = [:]
+        for r in rs {
+            if let id = r["Id"], let target = r["Target"], r["Type"]?.hasSuffix("/slide") == true {
+                let path = target.hasPrefix("/") ? String(target.dropFirst()) : "ppt/" + target
+                if path.hasPrefix("ppt/slides/"), !path.contains("..") { targets[id] = path }
+            }
+        }
+        var out: [String] = []
+        for (i, row) in ids.prefix(200).enumerated() {
+            guard let id = row["r:id"], let path = targets[id], let bytes = zip.data(for: path) else { return nil }
+            let c = SlideTextParser(), parser = XMLParser(data: bytes)
+            parser.delegate = c
+            guard parser.parse() else { return nil }
+            out.append("## Slayt \(i + 1)\n" + c.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if ids.count > 200 { out.append("[\(ids.count - 200) slayt daha; metin çıkarımı sınırlandı]") }
+        return out.joined(separator: "\n\n")
+    }
+
+    static func text(_ data: Data, ext: String) -> String? {
+        switch ext {
+        case "docx": return docxText(data)
+        case "xlsx": return xlsxText(data)
+        case "pptx": return pptxText(data)
+        default: return nil
+        }
+    }
     static func docxText(_ data: Data) -> String? {
         guard let zip = ZipArchive(data: data), let xml = zip.data(for: "word/document.xml") else { return nil }
         let delegate = DocxParser()
@@ -222,7 +272,7 @@ enum Office {
 
 /// Dosya adına göre düz metin çıkarır; desteklenmeyen biçimlerde nil.
 enum TextExtractor {
-    static let unreadable: Set<String> = ["numbers", "pages", "key", "xls", "doc", "ppt", "pptx", "odt", "ods", "rtf"]
+    static let unreadable: Set<String> = ["numbers", "pages", "key", "xls", "doc", "ppt", "odt", "ods", "rtf"]
 
     static func hint(for ext: String) -> String? {
         guard unreadable.contains(ext.lowercased()) else { return nil }
@@ -240,6 +290,7 @@ enum TextExtractor {
         switch ext {
         case "docx": return Office.docxText(data)
         case "xlsx": return Office.xlsxText(data)
+        case "pptx": return Office.pptxText(data)
         default: return FileStore.decode(data)
         }
     }

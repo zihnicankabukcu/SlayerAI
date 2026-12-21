@@ -12,6 +12,7 @@ enum ArtifactOutput {
         }
         let ext = (name as NSString).pathExtension.lowercased()
         if ext == "pdf" { return try pdf(content) }
+        if DocumentEngine.extensions.contains(ext) { return try DocumentEngine.create(ext: ext, content: content) }
         guard FileStore.textExtensions.contains(ext) else { throw WorkspaceError("Bu çıktı biçimi desteklenmiyor.") }
         return Data(content.utf8)
     }
@@ -19,8 +20,24 @@ enum ArtifactOutput {
     private static func pdf(_ content: String) throws -> Data {
         let page = CGRect(x: 0, y: 0, width: 595, height: 842)
         let area = CGRect(x: 44, y: 48, width: 507, height: 746)
-        let body = NSAttributedString(string: content.isEmpty ? " " : content,
-                                      attributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.black])
+        let lines = content.components(separatedBy: "\n")
+        guard lines.count <= 15_000 else { throw WorkspaceError("PDF satır sınırı aşıldı.") }
+        let body = NSMutableAttributedString(string: "")
+        for (index, line) in lines.enumerated() {
+            var text = line, size: CGFloat = 11.5
+            var bold = false
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 3
+            paragraph.paragraphSpacing = 5
+            if line.hasPrefix("# ") { text = String(line.dropFirst(2)); size = 23; bold = true; paragraph.paragraphSpacing = 12 }
+            else if line.hasPrefix("## ") { text = String(line.dropFirst(3)); size = 16; bold = true; paragraph.paragraphSpacingBefore = 9 }
+            else if line.hasPrefix("### ") { text = String(line.dropFirst(4)); size = 13; bold = true; paragraph.paragraphSpacingBefore = 6 }
+            else if line.hasPrefix("- ") { text = "• " + String(line.dropFirst(2)); paragraph.headIndent = 12 }
+            let color = bold ? UIColor(red: 0.07, green: 0.32, blue: 0.40, alpha: 1) : UIColor(white: 0.15, alpha: 1)
+            let font = bold ? UIFont.boldSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size)
+            body.append(NSAttributedString(string: text + (index < lines.count - 1 ? "\n" : ""), attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]))
+        }
+        if body.length == 0 { body.append(NSAttributedString(string: " ", attributes: [.font: UIFont.systemFont(ofSize: 12)])) }
         let framesetter = CTFramesetterCreateWithAttributedString(body as CFAttributedString)
         var offset = 0
         var pages = 0
@@ -35,6 +52,8 @@ enum ArtifactOutput {
                 let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: offset, length: 0), CGPath(rect: area, transform: nil), nil)
                 CTFrameDraw(frame, cg)
                 cg.restoreGState()
+                let footer = NSAttributedString(string: "\(pages + 1)", attributes: [.font: UIFont.systemFont(ofSize: 9), .foregroundColor: UIColor.darkGray])
+                footer.draw(at: CGPoint(x: page.width - 46 - footer.size().width, y: 810))
                 let visible = CTFrameGetVisibleStringRange(frame)
                 guard visible.length > 0 else { break }
                 offset += visible.length
@@ -50,7 +69,7 @@ enum ArtifactOutput {
     static func original(_ file: Attachment) throws -> Data {
         if let entry = MediaArchive.entry(file.id) { return try MediaArchive.originalData(entry) }
         let ext = (file.name as NSString).pathExtension.lowercased()
-        guard file.kind != .image, !["docx", "xlsx"].contains(ext),
+        guard file.kind != .image, !DocumentEngine.extensions.contains(ext),
               let data = FileStore.data(for: file) else { throw WorkspaceError("Orijinal dosya erişilebilir değil.") }
         return data
     }
@@ -89,6 +108,7 @@ struct ArtifactExportSheet: View {
                     Text("Markdown").tag("md")
                     Text("Düz metin").tag("txt")
                     Text("PDF").tag("pdf")
+                    Text("Word").tag("docx")
                 }
                 Section("İçerik") { Text(String(content.prefix(3000))).textSelection(.enabled) }
                 Button("Dışa aktarmaya hazırla") {
@@ -166,6 +186,8 @@ struct ArtifactDetail: View {
                                 editing = true
                             }
                         }
+                    } else if DocumentEngine.extensions.contains((file.name as NSString).pathExtension.lowercased()), let preview = FileStore.extractText(file) {
+                        Section("Belge metin önizlemesi") { Text(String(preview.prefix(20_000))).textSelection(.enabled) }
                     } else if file.kind == .pdf, let original, let preview = PDFDocument(data: original)?.string {
                         Section("PDF metin önizlemesi") { Text(String(preview.prefix(20_000))).textSelection(.enabled) }
                     }

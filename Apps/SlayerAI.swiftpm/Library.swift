@@ -14,7 +14,7 @@ enum FileError: LocalizedError {
         case .tooBig(let n): return "\(n) çok büyük (en çok 100 MB medya / 20 MB belge)."
         case .unsupported(let n):
             let ext = (n as NSString).pathExtension
-            return TextExtractor.hint(for: ext) ?? "\(n) okunamayan bir dosya türü. Metin, kod, CSV, JSON, PDF, Word (.docx), Excel (.xlsx) görsel, video ve ses desteklenir."
+            return TextExtractor.hint(for: ext) ?? "\(n) okunamayan bir dosya türü. Metin, kod, CSV, JSON, PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), görsel, video ve ses desteklenir."
         case .unreadable(let n): return "\(n) okunamadı."
         }
     }
@@ -44,8 +44,8 @@ enum FileStore {
         case .image: return UIImage(data: original).flatMap { resized($0).jpegData(compressionQuality: 0.82) }
         case .text:
             let ext = (e.originalName as NSString).pathExtension.lowercased()
-            if ext == "docx" || ext == "xlsx" {
-                return (ext == "docx" ? Office.docxText(original) : Office.xlsxText(original)).map { Data($0.utf8) }
+            if DocumentEngine.extensions.contains(ext) {
+                return Office.text(original, ext: ext).map { Data($0.utf8) }
             }
             return original
         case .pdf: return original
@@ -91,8 +91,8 @@ enum FileStore {
             try WorkspaceStore.write(data, to: filesDir.appendingPathComponent(stored), compare: true)
             return try archived(Attachment(name: name, kind: .pdf, mime: "application/pdf", stored: stored, size: data.count))
         }
-        if ext == "docx" || ext == "xlsx" {
-            guard let text = ext == "docx" ? Office.docxText(data) : Office.xlsxText(data) else { throw FileError.unreadable(name) }
+        if DocumentEngine.extensions.contains(ext) {
+            guard let text = Office.text(data, ext: ext) else { throw FileError.unreadable(name) }
             let bytes = Data(text.utf8)
             let stored = id + ".txt"
             try WorkspaceStore.write(bytes, to: filesDir.appendingPathComponent(stored), compare: true)

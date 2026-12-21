@@ -1,0 +1,23 @@
+name: Document engine fixtures
+on:
+  push:
+    paths:
+      - 'Apps/SlayerAI.swiftpm/Document*.swift'
+      - 'Tests/DocumentFixtures.swift'
+      - 'Tests/validate_documents.py'
+      - '.github/workflows/document-tests.yml'
+  workflow_dispatch:
+jobs:
+  fixtures:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and generate native Office documents
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/DocumentZip.swift Apps/SlayerAI.swiftpm/DocumentEngine.swift Apps/SlayerAI.swiftpm/DocumentSlides.swift Tests/DocumentFixtures.swift -o /tmp/document-fixtures
+          /tmp/document-fixtures /tmp/slayer-documents
+      - name: Validate with independent Office libraries
+        run: |
+          python3 -m venv /tmp/slayer-doc-venv
+          /tmp/slayer-doc-venv/bin/pip install --disable-pip-version-check python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2
+          /tmp/slayer-doc-venv/bin/python Tests/validate_documents.py /tmp/slayer-documents
