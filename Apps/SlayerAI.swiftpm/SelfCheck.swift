@@ -16,7 +16,14 @@ enum SelfCheck {
         let table = TableTools.analyze("x;y\n1,5;3\n2,5;5\n;8\nabc;9", ["delimiter":"semicolon", "decimal":"comma", "header":true, "x":1, "y":2])
         let badTable = TableTools.analyze("x,y\n1", ["delimiter":"comma", "decimal":"dot", "header":true])
         let random = LocalAgentTools.random(["min":7, "max":7, "count":3])
+        var delta = AIUsageDelta()
+        delta.input = 10; delta.cached = 5; delta.output = 3
+        delta.inputReported = true; delta.outputReported = true
+        let anthropic = AIUsageEvent(delta: delta, provider: .anthropic, model: "fixture")
+        let openai = AIUsageEvent(delta: delta, provider: .openai, model: "fixture")
         return [
+            Check(name:"API kullanım normalizasyonu", passed: anthropic.input == 15 && openai.input == 10 && AIUsageEvent.report([anthropic]).contains("toplam 18")),
+            Check(name:"Dosya içi arama ve Unicode offset", passed: FileSearchCore.search("İlk alfa ALFA", query: "alfa").contains("offset=4") && !FileSearchCore.search("İlk alfa ALFA", query: "alfa", offset: 8).contains("offset=4")),
             Check(name:"Büyük tam sayı çarpımı", passed: LocalAgentTools.calculate("1564981561966815", "1519651651616", "multiply") == "2378226815391457864133123040"),
             Check(name:"İşaretli toplama/çıkarma", passed: LocalAgentTools.calculate("-100", "35", "add") == "-65" && LocalAgentTools.calculate("2", "9", "subtract") == "-7"),
             Check(name:"Geçersiz sayı reddi", passed: LocalAgentTools.calculate("1.2", "2", "add").hasPrefix("HATA:")),

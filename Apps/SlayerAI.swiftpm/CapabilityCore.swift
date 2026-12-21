@@ -13,13 +13,15 @@ enum CapabilityCore {
             ("Otomasyon", ["automation_create","automation_list"]),
             ("Python sunucusu", ["python_run","python_status"]),
             ("GitHub / TestFlight", ["github_status","github_testflight_prepare","github_testflight_dispatch"]),
-            ("Dosya kapsamı", ["connect_folder","list_folder","read_folder_file","write_folder_file","read_file"])
+            ("Dosya kapsamı", ["connect_folder","list_folder","read_folder_file","write_folder_file","read_file","search_file"]),
+            ("API ölçümü", ["usage_report"]),
+            ("Apple uygulamaları", ["apple_calendar_list","apple_calendar_create","apple_reminder_list","apple_reminder_create"])
         ]
         let rows = groups.map { title, tools in
             let active = tools.filter { enabled.contains($0) }
             return "\(title) · \(active.isEmpty ? "KAPALI/BAĞLANTI YOK" : active.joined(separator: ", "))"
         }
         return "SLAYER AI · ETKİN YETENEK KAYDI\nModel: \(model)\nBellek: \(memory)\n" + rows.joined(separator: "\n") +
-            "\n\nEtkin araç, başarılı canlı işlem kanıtı değildir. Onay ve hesap yetkisi ayrıca uygulanır. Apple Sağlık yerel paneldir; sağlayıcıya otomatik aktarılmaz. Native Numbers yazma, kesintisiz cihaz arka planı, web sayfasında tıklama/oturum açma, görsel/video üretimi, sınırsız üçüncü taraf bağlantısı ve temel modeli yeniden eğitme bu envanterde doğrulanmış değildir.\nTüm etkin araçlar (\(enabled.count)): " + enabled.sorted().joined(separator: ", ")
+            "\n\nEtkin araç, başarılı canlı işlem kanıtı değildir. Onay ve hesap yetkisi ayrıca uygulanır. Apple Sağlık yerel paneldir; sağlayıcıya otomatik aktarılmaz. Native Numbers okuma/yazma, kesintisiz cihaz arka planı, web sayfasında tıklama/oturum açma, görsel/video üretimi, sınırsız üçüncü taraf bağlantısı ve temel modeli yeniden eğitme bu envanterde doğrulanmış değildir.\nTüm etkin araçlar (\(enabled.count)): " + enabled.sorted().joined(separator: ", ")
     }
 }

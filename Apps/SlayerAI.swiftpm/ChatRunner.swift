@@ -192,7 +192,11 @@ enum AssistantPrompts {
         }
         backgroundWork = lease
         lease.start()
-        task = Task { await generate() }
+        let conversation = library.conversation(id)
+        let scope = AIUsageScope(chatID: id, projectID: conversation?.projectID, messageID: conversation?.messages.last(where: { $0.role == "USER" })?.id)
+        task = Task {
+            await AIUsageScope.$current.withValue(scope) { await generate() }
+        }
     }
 
     // MARK: Üretim
@@ -225,14 +229,14 @@ enum AssistantPrompts {
             let matches = ConversationContext.projectArchive(conv, chats: library.chats(in: conv.projectID))
             if !matches.isEmpty { system += "\n\n" + matches }
         }
-        system += "\n\nİlk elden geçmiş mesajı incelemek için chat_search_current ve chat_read_message; yeteneklerini gerçek etkin araç listesiyle görmek için capability_report; matematik için scientific_calculate; PDF grafik için create_chart. Araç etkin değilse kullanıyormuş gibi yapma."
+        system += "\n\nİlk elden geçmiş mesajı incelemek için chat_search_current ve chat_read_message; yeteneklerini gerçek etkin araç listesiyle görmek için capability_report; matematik için scientific_calculate; PDF grafik için create_chart. Token sorularında usage_report; büyük dosya içinde ilgili ifade için list_files ve search_file kullan. Apple Takvim veya Anımsatıcılar işlemlerini yalnız kullanıcının açık isteği üzerine etkin apple_calendar_/apple_reminder_ araçlarıyla yap; kaydetme belirsizse aynı kaydı tekrar oluşturma. Araç etkin değilse kullanıyormuş gibi yapma."
         status = "\(model) yanıtlıyor…"
 
         do {
             let allowedTools = Set(activeToolNames)
             let deep = UserDefaults.standard.bool(forKey: TaskJournal.deepKey)
             let reply = try await ai.agent(
-                system: system, messages: history, tools: tools, maxTokens: ContextCore.outputTokens(UserDefaults.standard.string(forKey: ContextCore.lengthKey) ?? "balanced"), maxSteps: deep ? 32 : 16,
+                system: system, messages: history, tools: tools, maxTokens: ContextCore.outputTokens(UserDefaults.standard.string(forKey: ContextCore.lengthKey) ?? "balanced"), maxSteps: deep ? 32 : 16, exactOutputLimit: true,
                 run: { [weak self] call in
                     guard let self else { return "HATA: sohbet kapandı." }
                     guard allowedTools.contains(call.name) else { return "HATA: Bu araç bu istekte etkin değil." }
@@ -337,6 +341,16 @@ enum AssistantPrompts {
     // MARK: Araçlar
 
     private func execute(_ call: AIToolCall) async -> String {
+        if call.name == "usage_report" {
+            let rows = ai.usageEvents.filter { $0.chatID == id }
+            let current = AIUsageScope.current?.messageID
+            let previous = rows.last(where: { $0.messageID != current })?.messageID
+            let last = previous.map { key in rows.filter { $0.messageID == key } } ?? []
+            return "Bu sohbet (saklanan son 10.000 uygulama kaydı dahilinde): " + AIUsageEvent.report(rows)
+                + "\nÖnceki kayıtlı kullanıcı mesajı: " + (last.isEmpty ? "Bilinmiyor" : AIUsageEvent.report(last))
+                + "\nŞu anki mesajın tamamlanan adımları: " + AIUsageEvent.report(rows.filter { $0.messageID == current })
+                + "\nŞu an üretilen son yanıt henüz sayaçta yok. Kesilen/başarısız istekler eksik olabilir. Fatura değildir."
+        }
         if call.name == "expert_history" { return ExpertEngine.history(id) }
         if call.name == "expert_read" {
             guard let a = (try? JSONSerialization.jsonObject(with: Data(call.input.utf8))) as? [String: Any],
@@ -380,9 +394,9 @@ enum AssistantPrompts {
         }
         guard let conv = library.conversation(id) else { return "HATA: sohbet bulunamadı." }
         let project = conv.projectID.flatMap { library.project($0) }
-        let others = conv.projectID.map { pid in library.chats(in: pid).filter { $0.id != id } } ?? []
+        let others = conv.projectID.map { pid in library.chats(in: pid).filter { $0.id != id && $0.personalContext != false } } ?? []
         let context = ToolContext(files: Self.scopedFiles(project: project, conversation: conv), chats: others,
-                                  folders: FolderStore.shared.folders, memorySource: "chat:\(id.uuidString)/message:\(conv.messages.last(where: { $0.role == "USER" })?.id.uuidString ?? "unknown")", conversationID: id, projectID: conv.projectID, currentChat: conv, allChats: library.conversations.filter { $0.id != id })
+                                  folders: FolderStore.shared.folders, memorySource: "chat:\(id.uuidString)/message:\(conv.messages.last(where: { $0.role == "USER" })?.id.uuidString ?? "unknown")", conversationID: id, projectID: conv.projectID, currentChat: conv, allChats: library.conversations.filter { $0.id != id && $0.personalContext != false })
         if let request = AssistantTools.approval(for: call, chat: conv.title, context: context) {
             if UIApplication.shared.applicationState == .background && (request.alwaysKey == nil || !ApprovalCenter.shared.granted.contains(request.alwaysKey!)) {
                 return "HATA: Bu işlem için cihaz ön planda kullanıcı onayı gerekiyor. Arka planda onaysız yürütülmedi."

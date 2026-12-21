@@ -32,6 +32,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
 @MainActor public final class AIEngine: ObservableObject {
     @Published public var settings: AIEngineSettings { didSet { save() } }
     @Published public private(set) var usage: AIUsage
+    @Published public private(set) var usageEvents: [AIUsageEvent]
     @Published public private(set) var keyState: [AIProvider: Bool] = [:]
     @Published public private(set) var status = ""
     @Published public private(set) var loadingModels = false
@@ -47,6 +48,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
            let s = try? JSONDecoder().decode(AIEngineSettings.self, from: data) { settings = s } else { settings = AIEngineSettings() }
         if let data = d.data(forKey: "slayer.engine.\(namespace).usage.v1"),
            let u = try? JSONDecoder().decode(AIUsage.self, from: data), u.month == AIUsage.currentMonth { usage = u } else { usage = AIUsage() }
+        usageEvents = (d.data(forKey: "slayer.engine.\(namespace).usage.events.v1").flatMap { try? JSONDecoder().decode([AIUsageEvent].self, from: $0) }) ?? []
         refreshKeys()
     }
 
@@ -96,9 +98,13 @@ public struct AIUsage: Codable, Equatable, Sendable {
         if let data = try? JSONEncoder().encode(usage) { UserDefaults.standard.set(data, forKey: usageKey) }
     }
 
-    private func record(_ d: AIUsageDelta) {
+    private func record(_ d: AIUsageDelta, provider: AIProvider, model: String, utility: Bool = false) {
+        let event = AIUsageEvent(delta: d, provider: provider, model: model, utility: utility, scope: AIUsageScope.current)
+        usageEvents.append(event)
+        if usageEvents.count > 10_000 { usageEvents.removeFirst(usageEvents.count - 10_000) }
+        if let data = try? JSONEncoder().encode(usageEvents) { UserDefaults.standard.set(data, forKey: "slayer.engine.\(namespace).usage.events.v1") }
         var u = usage.month == AIUsage.currentMonth ? usage : AIUsage()
-        u.requests += 1; u.input += d.input; u.output += d.output; u.cached += d.cached
+        u.requests += 1; u.input += event.input; u.output += event.output; u.cached += event.cacheRead
         usage = u
         if let data = try? JSONEncoder().encode(u) { UserDefaults.standard.set(data, forKey: usageKey) }
     }
@@ -152,7 +158,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
             let r = try await client.stream(system: system, messages: messages, options: options,
                                             onText: { onText(AITextTools.clean($0)) },
                                             shouldStop: { stopWhen?(AITextTools.clean($0)) ?? false })
-            record(r.usage)
+            record(r.usage, provider: p, model: chosen, utility: utility)
             let text = AITextTools.clean(r.text).trimmingCharacters(in: .whitespacesAndNewlines)
             if r.refused || AIClient.looksLikeRefusal(text) { status = "Reddedildi."; throw AIError.refusal }
             guard !text.isEmpty else { throw AIError.message("\(chosen) boş yanıt döndürdü.") }
@@ -169,7 +175,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
 
     /// Araç kullanabilen üretim döngüsü: model araç isterse `run` ile çalıştırılır, sonuç modele geri verilir.
     /// Dönen metin, tüm adımlarda yazılan metinlerin birleşimidir. `onTool` çağrı başlarken (sonuç nil) ve biterken çağrılır.
-    public func agent(system: String, messages: [AIMessage], tools: [AITool], maxTokens: Int = 2000, maxSteps: Int = 8,
+    public func agent(system: String, messages: [AIMessage], tools: [AITool], maxTokens: Int = 2000, maxSteps: Int = 8, exactOutputLimit: Bool = false,
                       run: @escaping (AIToolCall) async -> String,
                       onText: @escaping (String) -> Void = { _ in },
                       onTool: @escaping (AIToolCall, String?) -> Void = { _, _ in }) async throws -> String {
@@ -177,7 +183,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
         let p = provider
         let client = AIClient(provider: p, key: AIKeychain.load(p))
         let chosen = model
-        let limit = max(maxTokens * 4, 8000)
+        let limit = exactOutputLimit ? max(1, maxTokens) : max(maxTokens * 4, 8000)
         let steps = max(1, maxSteps)
         var convo = messages
         var combined = ""
@@ -196,7 +202,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
                                                     onText(base.isEmpty ? t : (t.isEmpty ? base : base + "\n\n" + t))
                                                 },
                                                 shouldStop: { _ in false })
-                record(r.usage)
+                record(r.usage, provider: p, model: chosen)
                 if r.refused { status = "Reddedildi."; throw AIError.refusal }
                 let text = AITextTools.clean(r.text).trimmingCharacters(in: .whitespacesAndNewlines)
                 let calls = finalStep ? [] : r.toolCalls

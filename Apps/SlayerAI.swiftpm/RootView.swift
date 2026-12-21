@@ -342,6 +342,9 @@ struct SettingsSheet: View {
                 Section {
                     NavigationLink { PersonalityEditor() } label: { Label("Kişilik", systemImage: "theatermasks") }
                     NavigationLink { ContextEngineSettings() } label: { Label("Bağlam ve iletişim", systemImage: "brain.head.profile") }
+                    NavigationLink { WorkspaceBackupView() } label: { Label("Çalışma alanı yedeği", systemImage: "externaldrive.badge.plus") }
+                    NavigationLink { CalendarBridgeSettings() } label: { Label("Apple Takvim ve Anımsatıcılar", systemImage: "calendar") }
+                    NavigationLink { UsageDashboard() } label: { Label("API kullanım analizi", systemImage: "chart.bar") }
                     NavigationLink { CapabilityDashboard() } label: { Label("Yetenek merkezi", systemImage: "list.bullet.rectangle") }
                     NavigationLink { ChatImportView() } label: { Label("ChatGPT geçmişini içe aktar", systemImage: "square.and.arrow.down") }
                     NavigationLink { ProfileEditor() } label: { Label("Profilim", systemImage: "person.text.rectangle") }

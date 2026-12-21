@@ -45,6 +45,9 @@ public struct AIToolCall: Sendable {
 
 public struct AIUsageDelta: Sendable {
     public var input = 0, output = 0, cached = 0
+    public var cacheWrite = 0
+    public var inputReported = false, outputReported = false
+    public init() {}
 }
 
 /// Tek bir akışlı istek. Sağlayıcıya göre Anthropic Messages ya da OpenAI Chat Completions biçimi.
@@ -291,6 +294,8 @@ struct AIClient {
         }
         r.text = texts.joined(separator: "\n\n")
         if let u = final["usage"] as? [String: Any] {
+            r.usage.inputReported = u["input_tokens"] is Int
+            r.usage.outputReported = u["output_tokens"] is Int
             r.usage.input = u["input_tokens"] as? Int ?? 0
             r.usage.output = u["output_tokens"] as? Int ?? 0
             r.usage.cached = (u["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
@@ -453,6 +458,8 @@ struct AIClient {
         switch o["type"] as? String {
         case "message_start":
             if let u = (o["message"] as? [String: Any])?["usage"] as? [String: Any] {
+                r.usage.inputReported = u["input_tokens"] is Int
+                r.usage.cacheWrite += u["cache_creation_input_tokens"] as? Int ?? 0
                 r.usage.input += (u["input_tokens"] as? Int ?? 0) + (u["cache_creation_input_tokens"] as? Int ?? 0)
                 r.usage.cached += u["cache_read_input_tokens"] as? Int ?? 0
             }
@@ -485,7 +492,7 @@ struct AIClient {
             default: break
             }
         case "message_delta":
-            if let u = o["usage"] as? [String: Any] { r.usage.output = u["output_tokens"] as? Int ?? r.usage.output }
+            if let u = o["usage"] as? [String: Any], let output = u["output_tokens"] as? Int { r.usage.output = output; r.usage.outputReported = true }
             if let reason = (o["delta"] as? [String: Any])?["stop_reason"] as? String {
                 r.stopReason = reason
                 if reason == "refusal" { r.refused = true }
@@ -528,6 +535,8 @@ struct AIClient {
             }
         }
         if let u = o["usage"] as? [String: Any] {
+            if u["prompt_tokens"] is Int { r.usage.inputReported = true }
+            if u["completion_tokens"] is Int { r.usage.outputReported = true }
             r.usage.input = u["prompt_tokens"] as? Int ?? r.usage.input
             r.usage.output = u["completion_tokens"] as? Int ?? r.usage.output
             if let det = u["prompt_tokens_details"] as? [String: Any] { r.usage.cached = det["cached_tokens"] as? Int ?? r.usage.cached }

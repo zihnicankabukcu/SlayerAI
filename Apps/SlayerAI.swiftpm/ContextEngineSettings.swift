@@ -15,12 +15,12 @@ struct ContextEngineSettings: View {
                     Text("Doğrudan").tag("direct")
                     Text("Gündelik").tag("casual")
                 }
-                Picker("Azami çıktı", selection: $length) {
+                Picker("API adımı başına çıktı sınırı", selection: $length) {
                     Text("Kısa · 3000 token").tag("short")
                     Text("Dengeli · 8000 token").tag("balanced")
                     Text("Uzun · 12000 token").tag("long")
                 }
-                Text("Bunlar isteğe eklenen tercihlerdir; modelin kendi sınırı geçerlidir. Ek maliyet uzun cevaplarda artabilir.").font(.caption).foregroundStyle(.secondary)
+                Text("Her ana model çağrısında bu azami değer istenir; düşünme tokenları da dahil olabilir. Bir araç döngüsünün toplamı daha yüksek olabilir. Sağlayıcı kendi sınırlarını uygular.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Geçmiş") {
                 Toggle("Uzun sohbetten ilgili eski mesajları getir", isOn: $recall)

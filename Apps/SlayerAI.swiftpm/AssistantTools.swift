@@ -48,6 +48,8 @@ enum AssistantTools {
         tools.append(AITool(name: "capability_report", description: "Bu sohbetin etkin gerçek araçları, bağlantı durumu ve bilinen sınırlarını listeler. Canlı entegrasyon testi değildir.", schema: emptySchema))
         tools.append(AITool(name: "chat_search_current", description: "Bu sohbetin geçmişinde kaynak mesajları ara; mesaj kimliğini döndürür.", schema: #"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#))
         tools.append(AITool(name: "chat_read_message", description: "Bu sohbetin gerçek mesajını UUID ve karakter offset ile oku.", schema: #"{"type":"object","properties":{"id":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["id"]}"#))
+        tools.append(AITool(name: "usage_report", description: "Bu sohbetin gerçek sağlayıcı kullanım sayaçlarını, önceki mesajı ve henüz biten çağrıları raporla. Fiyat veya tamamlanmamış yanıt tokenlarını tahmin etme.", schema: emptySchema))
+        if CalendarBridge.enabled { tools += CalendarBridge.definitions }
         tools += SelfCheck.definitions
         tools += AutomationCenter.definitions
         tools += TaskJournal.definitions
@@ -81,6 +83,7 @@ enum AssistantTools {
             tools.append(AITool(name: "media_search", description: "Özel medya arşivinde dosya adı, tür, OCR, transkripsiyon ve önceki analiz metinlerini ara.", schema: #"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#))
             tools.append(AITool(name: "media_read", description: "media_search ile bulunan UUID için arşiv metinlerini ve önceki model yanıtlarını oku; görüntünün kendisi değildir.", schema: #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#))
             if settings.files {
+                tools.append(AITool(name: "search_file", description: "Bu sohbet/projede list_files ile görünen bir metin dosyası UUID içinde sözcük veya ifade ara. Karakter offset ve kısa kaynak parçaları döndürür; uzun dosyayı modele aktarmadan devam eder.", schema: #"{"type":"object","properties":{"id":{"type":"string"},"query":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["id","query"]}"#))
                 tools.append(AITool(
                     name: "list_files",
                     description: "Bu sohbetin, projenin ve mesajların dosyalarını listeler.",
@@ -149,6 +152,9 @@ enum AssistantTools {
         case "web_search": return ("Web araması", "magnifyingglass")
         case "read_url": return ("Sayfa okuma", "globe")
         case "read_file": return ("Dosya okuma", "doc.text")
+        case "search_file": return ("Dosya içi arama", "doc.text.magnifyingglass")
+        case "usage_report": return ("API kullanım kaydı", "chart.bar")
+        case let n where n.hasPrefix("apple_calendar_") || n.hasPrefix("apple_reminder_"): return ("Apple Takvim / Anımsatıcılar", "calendar")
         case "list_files": return ("Dosya listesi", "list.bullet")
         case "search_chats", "search_all_chats": return ("Sohbet arama", "text.magnifyingglass")
         case "memory_status": return ("Hafıza bağlantısı", "brain")
@@ -178,6 +184,8 @@ enum AssistantTools {
         let a = arguments(call)
         let offset = max(0, (a["offset"] as? Int) ?? 0)
         switch call.name {
+        case let n where n.hasPrefix("apple_calendar_") || n.hasPrefix("apple_reminder_"):
+            return await CalendarBridge.run(n, a)
         case "scientific_calculate": return AdvancedLocalTools.calculate(a)
         case "text_inspect": return AdvancedLocalTools.inspect(a)
         case "chat_search_current":
@@ -254,7 +262,13 @@ enum AssistantTools {
             return MediaArchive.read(id)
         case "list_files":
             return listFiles(context)
+        case "search_file":
+            guard ToolSettings.current.files, let id = UUID(uuidString: a["id"] as? String ?? ""), let file = context.files.first(where: { $0.file.id == id })?.file,
+                  let q = a["query"] as? String, !q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, q.count <= 200 else { return "HATA: Kapsam içi dosya UUID ve 1–200 karakter sorgu gerekli." }
+            guard file.kind == .text || file.kind == .pdf, let content = FileStore.extractText(file) else { return "HATA: Metin çıkarılamadı. Taranmış PDF veya desteklenmeyen biçim olabilir." }
+            return file.name + "\n" + FileSearchCore.search(content, query: q, offset: offset)
         case "read_file":
+            guard ToolSettings.current.files else { return "HATA: Dosya araçları kapalı." }
             guard let n = (a["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty else { return "HATA: name gerekli." }
             return readFile(n, offset: offset, context: context)
         case "search_chats", "search_all_chats":
@@ -293,6 +307,9 @@ enum AssistantTools {
     static func approval(for call: AIToolCall, chat: String, context: ToolContext) -> ApprovalRequest? {
         let a = arguments(call)
         switch call.name {
+        case let n where n.hasPrefix("apple_calendar_") || n.hasPrefix("apple_reminder_"):
+            let details = ["title", "start", "end", "due"].compactMap { key in a[key].map { key + ": " + String(describing: $0) } }.joined(separator: "\n")
+            return ApprovalRequest(title: n.hasSuffix("_create") ? "Apple uygulamasına yeni kayıt eklensin mi?" : "Apple uygulamasındaki kayıtlar okunsun mu?", detail: details + "\nVarsayılan takvim/liste kullanılır. Okunan başlıklar ve zamanlar seçili model sağlayıcısına gönderilebilir; onay yalnız bu çağrı için.", chat: chat, icon: "calendar", alwaysKey: nil, alwaysLabel: "")
         case "automation_create", "automation_cancel":
             let details = ["title", "kind", "start", "repeat", "notify", "id"].compactMap { k in a[k].map { k + ": " + String(describing: $0) } }.joined(separator: "\n")
             return ApprovalRequest(title: call.name == "automation_create" ? "Bu cihazda otomasyon planlansın mı?" : "Otomasyon durdurulsun mu?", detail: details + "\nHatırlatıcı metni kilit ekranında görünebilir. Denetim için kesin arka plan zamanı garanti değil.", chat: chat, icon:"clock", alwaysKey:nil, alwaysLabel:"")
@@ -320,8 +337,8 @@ enum AssistantTools {
                                    alwaysKey: site.isEmpty ? nil : "host:" + site, alwaysLabel: "\(site) için hep izin ver")
         case "media_search", "media_read":
             return ApprovalRequest(title: "Medya arşivi okunsun mu?", detail: "Arşiv aramaları ve bulunan analiz metinleri seçilen yapay zekâ sağlayıcısına gönderilebilir.", chat: chat, icon: "photo.on.rectangle.angled", alwaysKey: "media:read", alwaysLabel: "Medya arşivi okumaya hep izin ver")
-        case "list_files", "read_file":
-            let n = a["name"] as? String ?? "tüm dosyalar"
+        case "list_files", "read_file", "search_file":
+            let n = a["name"] as? String ?? a["id"] as? String ?? "tüm dosyalar"
             return ApprovalRequest(title: "Sohbet/proje dosyası okunsun mu?", detail: n, chat: chat, icon: "doc.text",
                                    alwaysKey: "files:read", alwaysLabel: "Dosya okumaya hep izin ver")
         case "search_all_chats":
