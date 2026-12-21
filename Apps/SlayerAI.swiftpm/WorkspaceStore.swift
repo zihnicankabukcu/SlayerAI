@@ -165,13 +165,14 @@ struct WorkspaceError: LocalizedError {
 /// Independent revisions preserve history across devices, including legacy files.
 enum MemoryStore {
     enum Category: String, Codable, CaseIterable, Identifiable {
-        case profile, preference, project, history, knowledge, general
+        case profile, preference, assistant, project, history, knowledge, general
 
         var id: String { rawValue }
         var folder: String {
             switch self {
             case .profile: return "profile"
             case .preference: return "preferences"
+            case .assistant: return "assistant"
             case .project: return "projects"
             case .history: return "history"
             case .knowledge: return "knowledge"
@@ -182,6 +183,7 @@ enum MemoryStore {
             switch self {
             case .profile: return "Kullanıcı bilgileri"
             case .preference: return "Çalışma ve iletişim tercihleri"
+            case .assistant: return "Asistanın çalışma belleği"
             case .project: return "Projeler ve protokoller"
             case .history: return "Ortak geçmiş"
             case .knowledge: return "Öğrenilmiş bilgiler"
@@ -192,6 +194,7 @@ enum MemoryStore {
             switch self {
             case .profile: return "person"
             case .preference: return "slider.horizontal.3"
+            case .assistant: return "brain"
             case .project: return "folder"
             case .history: return "clock.arrow.circlepath"
             case .knowledge: return "book"
@@ -204,6 +207,7 @@ enum MemoryStore {
             switch prefix {
             case "profile", "user", "identity": return .profile
             case "preference", "style", "format", "workflow": return .preference
+            case "assistant", "self": return .assistant
             case "project", "protocol", "goal": return .project
             case "history", "event", "milestone", "conversation": return .history
             case "knowledge", "learned", "fact": return .knowledge
@@ -225,10 +229,17 @@ enum MemoryStore {
         var group: Category { category ?? Category.infer(key) }
     }
 
-    static var enabled: Bool { WorkspaceStore.shared.cloud && WorkspaceStore.shared.error == nil }
+    static var enabled: Bool { safeRoot }
+    static var status: String {
+        if let error = WorkspaceStore.shared.error { return "HATA: Bağlı çalışma alanı erişilemiyor: " + error + " Ayarlar > Çalışma alanından yeniden bağla." }
+        guard safeRoot else { return "HATA: Hafıza klasörü güvenli değil." }
+        return WorkspaceStore.shared.cloud
+            ? "iCloud seçili · özel memory klasörü · bu cihazda okuma/yazma kullanılabilir; diğer cihaza eşzamanlama henüz doğrulanmadı."
+            : "Cihaz içi özel memory klasörü · okuma/yazma kullanılabilir; iCloud bağlı değil, cihazlar arası eşzamanlama yok."
+    }
     private static var dir: URL { WorkspaceStore.shared.root.appendingPathComponent("memory", isDirectory: true) }
     private static var safeRoot: Bool {
-        enabled && dir.resolvingSymlinksInPath().path == WorkspaceStore.shared.root.resolvingSymlinksInPath().appendingPathComponent("memory").path
+        WorkspaceStore.shared.error == nil && dir.resolvingSymlinksInPath().path == WorkspaceStore.shared.root.resolvingSymlinksInPath().appendingPathComponent("memory").path
     }
     private static func safe(_ folder: URL) -> Bool {
         folder.resolvingSymlinksInPath().path == dir.resolvingSymlinksInPath().appendingPathComponent(folder.lastPathComponent).path
@@ -299,11 +310,12 @@ enum MemoryStore {
     static func recall(_ query: String, projectID: UUID? = nil, budget: Int = 10_000) -> String {
         let all = visible(projectID)
         let core = all.filter { $0.group == .profile || $0.group == .preference }
+        let own = all.filter { $0.group == .assistant }
         let relevant = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : filter(all, query: query)
         var seen = Set<String>()
         var result = ""
         var count = 0
-        for note in Array(core.prefix(6)) + relevant {
+        for note in Array(core.prefix(6)) + Array(own.prefix(4)) + relevant {
             guard count < 20, seen.insert(note.scopeKey).inserted else { continue }
             let row = line(note)
             guard result.count + row.count <= budget else { continue }
@@ -345,14 +357,21 @@ enum MemoryStore {
         return "Sürüm geçmişi \(start)–\(next) / \(list.count)." + (next < list.count ? " Devamı offset=\(next)." : "") + "\n" + body
     }
 
+    // A conservative guard; never treat this as exhaustive secret detection.
+    static func containsSecret(_ value: String) -> Bool {
+        let pattern = #"(?i)(sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|passwd|parola|şifre|api[_ -]?key|access[_ -]?token)\s*[:=]\s*\S+)"#
+        return value.range(of: pattern, options: .regularExpression) != nil
+    }
+
     static func write(key: String, value: String, source: String, category: Category? = nil, projectID: UUID? = nil) -> String {
-        guard safeRoot else { return "HATA: iCloud hafızası bağlı değil." }
+        guard safeRoot else { return status }
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty, k.count <= 80, k.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
               !v.isEmpty, v.utf8.count <= 12_000 else { return "HATA: Anahtar 1–80 ASCII harf/rakam/-/_; değer 1–12000 bayt olmalı." }
         let group = category ?? Category.infer(k)
-        let scope = (group == .profile || group == .preference) ? nil : projectID
+        guard !containsSecret(v) else { return "HATA: Olası parola/erişim anahtarı hafızaya yazılmadı." }
+        let scope = (group == .profile || group == .preference || group == .assistant) ? nil : projectID
         let old = notes().first(where: { $0.key == k && $0.projectID == scope })
         if old?.value == v && old?.group == group { return "Hafıza zaten güncel: \(k)." }
         let n = Note(key: k, value: v, date: Date(), id: UUID(), source: source, category: group, projectID: scope)
@@ -361,8 +380,11 @@ enum MemoryStore {
             guard safe(folder) else { throw WorkspaceError("Hafıza alt klasör bağlantısı güvenli değil.") }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try WorkspaceStore.write(try enc.encode(n), to: folder.appendingPathComponent(n.id.uuidString + ".json"), compare: true)
-            return "Hafıza kaydedildi: \(group.rawValue)/\(k) (önceki sürümler korunur)."
+            let url = folder.appendingPathComponent(n.id.uuidString + ".json")
+            let bytes = try enc.encode(n)
+            try WorkspaceStore.write(bytes, to: url, compare: true)
+            guard try WorkspaceStore.read(url) == bytes else { throw WorkspaceError("Yazılan kayıt geri okunarak doğrulanamadı; yeniden yazmadan önce kontrol et.") }
+            return "Hafıza kaydedildi: \(group.rawValue)/\(k) (geri okuma doğrulandı; önceki sürümler korunur; \(WorkspaceStore.shared.cloud ? "iCloud" : "yerel"))."
         } catch { return "HATA: Hafıza kaydedilemedi: \(error.localizedDescription)" }
     }
 }

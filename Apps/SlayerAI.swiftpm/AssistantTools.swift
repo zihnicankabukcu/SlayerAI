@@ -50,12 +50,13 @@ enum AssistantTools {
         if RunnerConnection.config != nil { tools += RunnerTools.definitions }
         tools += LocalAgentTools.definitions.filter { settings.files || !["create_artifact", "revise_artifact"].contains($0.name) }
         if GitHubConnection.enabled { tools += GitHubTools.definitions }
+        tools.append(AITool(name: "memory_status", description: "Özel hafıza klasörünün gerçek erişim ve eşzamanlama durumunu öğren. İzin gerekmez.", schema: emptySchema))
         if MemoryStore.enabled {
-            tools.append(AITool(name: "memory_search", description: "Kendi iCloud hafızandaki güncel kayıtları ara. Boş query son kayıtları gösterir; category ile sınırlayabilir, offset ile devam edebilirsin. Kategori all tümü demektir. İzin gerekmez.",
-                                schema: #"{"type":"object","properties":{"query":{"type":"string"},"category":{"type":"string","enum":["all","profile","preference","project","history","knowledge","general"]},"offset":{"type":"integer","minimum":0}},"required":["query"]}"#))
+            tools.append(AITool(name: "memory_search", description: "Kendi kalıcı hafızandaki güncel kayıtları ara. Boş query son kayıtları gösterir; category ile sınırlayabilir, offset ile devam edebilirsin. Kategori all tümü demektir. İzin gerekmez.",
+                                schema: #"{"type":"object","properties":{"query":{"type":"string"},"category":{"type":"string","enum":["all","profile","preference","assistant","project","history","knowledge","general"]},"offset":{"type":"integer","minimum":0}},"required":["query"]}"#))
             tools.append(AITool(name: "memory_history", description: "Görünür bir hafıza anahtarının önceki sürümlerini kaynak ve tarihleriyle oku. Önce memory_search ile key bul. Projeler arası erişim yok. Eski sürüm güncel bilgi değildir.", schema: #"{"type":"object","properties":{"key":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["key"]}"#))
-            tools.append(AITool(name: "memory_write", description: "Kalıcı, doğrulanmış kullanıcı bilgisi, tercih, proje, ortak geçmiş veya öğrenilmiş bilgiyi kategoriye göre kaydet. Aynı key güncellenir, eski sürüm korunur. Bilgi kaynağını içerikte belirt. Sırları kaydetme; hassas bilgileri açık istek olmadan kaydetme.",
-                                schema: #"{"type":"object","properties":{"key":{"type":"string"},"content":{"type":"string"},"category":{"type":"string","enum":["profile","preference","project","history","knowledge","general"]}},"required":["key","content","category"]}"#))
+            tools.append(AITool(name: "memory_write", description: "Kalıcı, doğrulanmış kullanıcı bilgisi, tercih, kendi çalışma belleğin (assistant: gerçek çalışma deneyiminden öğrenilen yöntem ve düzeltmeler), proje, ortak geçmiş veya öğrenilmiş bilgiyi kategoriye göre kaydet. Kendi belleğine yazmak için ayrıca izin isteme. Aynı key güncellenir, eski sürüm korunur. Bilgi kaynağını içerikte belirt. Sırları kaydetme; hassas bilgileri açık istek olmadan kaydetme.",
+                                schema: #"{"type":"object","properties":{"key":{"type":"string"},"content":{"type":"string"},"category":{"type":"string","enum":["profile","preference","assistant","project","history","knowledge","general"]}},"required":["key","content","category"]}"#))
         }
         if settings.web {
             tools.append(AITool(
@@ -132,6 +133,7 @@ enum AssistantTools {
         case "read_file": return ("Dosya okuma", "doc.text")
         case "list_files": return ("Dosya listesi", "list.bullet")
         case "search_chats", "search_all_chats": return ("Sohbet arama", "text.magnifyingglass")
+        case "memory_status": return ("Hafıza bağlantısı", "brain")
         case "memory_search": return ("Hafıza arama", "brain")
         case "memory_write": return ("Hafıza güncelleme", "brain")
         case "media_search", "media_read": return ("Medya arşivi", "photo.on.rectangle.angled")
@@ -188,8 +190,9 @@ enum AssistantTools {
             return await GitHubTools.run(n, a, repository: context.githubRepository)
         case "current_datetime":
             return currentDateTime()
+        case "memory_status": return MemoryStore.status
         case "memory_search":
-            guard MemoryStore.enabled else { return "HATA: iCloud hafızası bağlı değil." }
+            guard MemoryStore.enabled else { return MemoryStore.status }
             let raw = a["category"] as? String ?? "all"
             let category = MemoryStore.Category(rawValue: raw)
             guard raw == "all" || category != nil else { return "HATA: Geçersiz hafıza kategorisi." }

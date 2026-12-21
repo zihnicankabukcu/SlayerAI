@@ -25,13 +25,15 @@ enum SelfCheck {
             Check(name:"CSV ondalık ve eksik kayıt", passed: table.contains("Kullanılan satır=2, dışlanan satır=2") && table.contains("mean=2.0") && table.contains("slope=2.0")),
             Check(name:"Hatalı tablo reddi", passed: badTable.hasPrefix("HATA:")),
             Check(name:"RNG sabit aralık ve geçersiz sınır", passed: random == "VERIFIED · cihaz RNG · 7, 7, 7" && LocalAgentTools.random(["min":8,"max":7]).hasPrefix("HATA:")),
+            Check(name:"Asistan bellek kategorisi", passed: MemoryStore.Category.infer("assistant-method") == .assistant && MemoryStore.Category.assistant.folder == "assistant"),
+            Check(name:"Bellek gizli anahtar filtresi", passed: MemoryStore.containsSecret("api_key: fixture-only") && !MemoryStore.containsSecret("Bilimsel yanıtları kaynakla doğrula.")),
             Check(name:"Araç sonucu/hata ayrımı", passed: ToolAudit.status("  HATA: örnek") == .error && ToolAudit.status("") == .unknown && ToolAudit.status("TestFlight derlemesi istendi: örnek", tool:"github_testflight_dispatch") == .pending && ToolAudit.status("42") == .returned)
         ]
     }
     static func report(_ checks: [Check]) -> String {
         let passed = checks.filter(\.passed).count
         return "YEREL DENETİM · \(passed)/\(checks.count) PASS\n" + checks.map { "\($0.passed ? "PASS" : "FAIL") · \($0.name)" }.joined(separator: "\n") +
-        "\n\nNOT TESTED · Canlı model API, internet, GitHub yazma, TestFlight, iCloud eşitleme, HealthKit, Python sunucusu ve arka plan sürekliliği. RNG testi dağılım kalitesini ispatlamaz. Bu rapor yalnız mevcut yerel örnekleri kapsar."
+        "\n\nNOT TESTED · Canlı model API, internet, GitHub yazma, TestFlight, gerçek bellek dosyasına yazma ve iCloud eşitleme, HealthKit, Python sunucusu ve arka plan sürekliliği. RNG testi dağılım kalitesini ispatlamaz. Bu rapor yalnız mevcut yerel örnekleri kapsar."
     }
 }
 

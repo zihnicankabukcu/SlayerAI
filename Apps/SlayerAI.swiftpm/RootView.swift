@@ -564,8 +564,11 @@ struct MemoryOverview: View {
 
     var body: some View {
         List {
+            Section("Bağlantı") {
+                Text(MemoryStore.status).font(.footnote).foregroundStyle(.secondary)
+            }
             if !MemoryStore.enabled {
-                Text("Kalıcı hafıza için iCloud çalışma alanını bağla.").foregroundStyle(.secondary)
+                Text("Hafıza erişimi düzeltilene kadar kayıt yapılamaz.").foregroundStyle(.secondary)
             } else if notes.isEmpty {
                 Text("Henüz hafıza kaydı yok. Asistan yeni kalıcı bilgiler öğrendikçe buraya kaydedecek.").foregroundStyle(.secondary)
             } else if filtered.isEmpty {
