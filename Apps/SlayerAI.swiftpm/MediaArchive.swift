@@ -155,10 +155,11 @@ enum MediaArchive {
         let r = MediaAnalysis(id: UUID(), mediaID: a.id, date: Date(), model: model, text: String(text.prefix(40_000)))
         try WorkspaceStore.write(JSONEncoder().encode(r), to: analysisURL(a.id,"report-" + r.id.uuidString + ".json"), compare: true)
     }
-    static func search(_ query: String) -> String {
+    static func search(_ query: String, allowedIDs: Set<UUID>? = nil) -> String {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let found = entries().filter { e in
-            q.isEmpty || e.originalName.localizedCaseInsensitiveContains(q) || e.category.localizedCaseInsensitiveContains(q)
+            guard allowedIDs?.contains(e.id) ?? true else { return false }
+            return q.isEmpty || e.originalName.localizedCaseInsensitiveContains(q) || e.category.localizedCaseInsensitiveContains(q)
             || (text(e.id,"ocr.txt") ?? "").localizedCaseInsensitiveContains(q)
             || (text(e.id,"transcript.txt") ?? "").localizedCaseInsensitiveContains(q)
             || reports(e.id).contains { $0.text.localizedCaseInsensitiveContains(q) }

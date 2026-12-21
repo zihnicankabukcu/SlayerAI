@@ -274,6 +274,23 @@ enum FileStore {
         return c.id
     }
 
+    func importArchive(_ items: [ChatImportCore.ImportChat]) -> (imported: Int, skipped: Int, failed: Int) {
+        var known = Set(conversations.compactMap(\.importSourceID))
+        var imported = 0, skipped = 0, failed = 0
+        for item in items {
+            guard !known.contains(item.sourceID) else { skipped += 1; continue }
+            var c = Conversation()
+            c.title = item.title; c.titled = true
+            c.personalContext = false; c.importSourceID = item.sourceID
+            c.messages = item.messages.map { ChatMessage(role: $0.role, text: $0.text, date: $0.date) }
+            c.createdAt = item.messages.compactMap(\.date).min() ?? Date()
+            c.updatedAt = item.messages.compactMap(\.date).max() ?? c.createdAt
+            if save(c) { conversations.append(c); known.insert(item.sourceID); imported += 1 }
+            else { failed += 1 }
+        }
+        return (imported, skipped, failed)
+    }
+
     func update(_ id: UUID, _ change: (inout Conversation) -> Void) {
         guard let i = conversations.firstIndex(where: { $0.id == id }) else { return }
         var c = conversations[i]

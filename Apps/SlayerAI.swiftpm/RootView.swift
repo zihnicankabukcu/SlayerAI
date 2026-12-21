@@ -341,9 +341,12 @@ struct SettingsSheet: View {
                 AIEngineSettingsSections(engine: ai)
                 Section {
                     NavigationLink { PersonalityEditor() } label: { Label("Kişilik", systemImage: "theatermasks") }
+                    NavigationLink { ContextEngineSettings() } label: { Label("Bağlam ve iletişim", systemImage: "brain.head.profile") }
+                    NavigationLink { CapabilityDashboard() } label: { Label("Yetenek merkezi", systemImage: "list.bullet.rectangle") }
+                    NavigationLink { ChatImportView() } label: { Label("ChatGPT geçmişini içe aktar", systemImage: "square.and.arrow.down") }
                     NavigationLink { ProfileEditor() } label: { Label("Profilim", systemImage: "person.text.rectangle") }
                 } footer: {
-                    Text("Kişilik: asistanın karakteri. Profilim: asistanın seni tanıması için. İkisi de her isteğin başına eklenir ve seçili yapay zekâ sağlayıcısına gönderilir; profilde paylaşmak istemediğin bir şey varsa çıkar.")
+                    Text("Kişilik: asistanın karakteri. Profilim: asistanın seni tanıması için. Profil, kişisel bağlam açık olduğunda isteğe eklenir; kişilik her zaman kullanılır ve seçili yapay zekâ sağlayıcısına gönderilir; profilde paylaşmak istemediğin bir şey varsa çıkar.")
                 }
                 Section {
                     Label(WorkspaceStore.shared.cloud ? "iCloud çalışma alanı bağlı" : "Cihaz içi çalışma alanı",

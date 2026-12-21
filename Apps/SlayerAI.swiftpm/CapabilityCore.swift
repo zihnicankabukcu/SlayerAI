@@ -1,0 +1,25 @@
+import Foundation
+
+enum CapabilityCore {
+    static func report(names: [String], model: String, memory: String) -> String {
+        let enabled = Set(names)
+        let groups: [(String, [String])] = [
+            ("Web ve akademik kaynak", ["web_search","read_url","research_papers"]),
+            ("Bilim, istatistik ve gerçek RNG", ["scientific_calculate","calculate_integer","analyze_numbers","random_integer","analyze_table"]),
+            ("Belgeler, grafikler ve metin", ["create_artifact","revise_artifact","create_chart","text_inspect"]),
+            ("Uzun sohbet ve bellek", ["chat_search_current","chat_read_message","memory_search","memory_write","memory_related","memory_conflicts"]),
+            ("Medya", ["media_search","media_read"]),
+            ("Ajan ve planlama", ["expert_consult","task_plan_start","task_plan_read","audit_current_run","self_check"]),
+            ("Otomasyon", ["automation_create","automation_list"]),
+            ("Python sunucusu", ["python_run","python_status"]),
+            ("GitHub / TestFlight", ["github_status","github_testflight_prepare","github_testflight_dispatch"]),
+            ("Dosya kapsamı", ["connect_folder","list_folder","read_folder_file","write_folder_file","read_file"])
+        ]
+        let rows = groups.map { title, tools in
+            let active = tools.filter { enabled.contains($0) }
+            return "\(title) · \(active.isEmpty ? "KAPALI/BAĞLANTI YOK" : active.joined(separator: ", "))"
+        }
+        return "SLAYER AI · ETKİN YETENEK KAYDI\nModel: \(model)\nBellek: \(memory)\n" + rows.joined(separator: "\n") +
+            "\n\nEtkin araç, başarılı canlı işlem kanıtı değildir. Onay ve hesap yetkisi ayrıca uygulanır. Apple Sağlık yerel paneldir; sağlayıcıya otomatik aktarılmaz. Native Numbers yazma, kesintisiz cihaz arka planı, web sayfasında tıklama/oturum açma, görsel/video üretimi, sınırsız üçüncü taraf bağlantısı ve temel modeli yeniden eğitme bu envanterde doğrulanmış değildir.\nTüm etkin araçlar (\(enabled.count)): " + enabled.sorted().joined(separator: ", ")
+    }
+}

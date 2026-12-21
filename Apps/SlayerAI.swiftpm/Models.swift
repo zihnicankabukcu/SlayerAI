@@ -42,6 +42,9 @@ struct Conversation: Codable, Identifiable, Equatable {
     var title = "Yeni sohbet"
     var titled = false                 // başlık otomatik/elle belirlendi mi
     var projectID: UUID? = nil
+    // nil is the legacy behavior; false suppresses personal profile and memory for this chat.
+    var personalContext: Bool? = nil
+    var importSourceID: String? = nil
     var messages: [ChatMessage] = []
     var files: [Attachment] = []       // yalnız bu sohbetin bağlamındaki dosyalar
     var createdAt = Date()

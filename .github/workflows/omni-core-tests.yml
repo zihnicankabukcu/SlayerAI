@@ -1,0 +1,19 @@
+name: Slayer AI Omni Core Tests
+on:
+  push:
+    paths:
+      - 'Apps/SlayerAI.swiftpm/**'
+      - 'Tests/OmniCoreFixtures.swift'
+      - '.github/workflows/omni-core-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run independent Swift fixtures
+        run: |
+          swiftc Apps/SlayerAI.swiftpm/ContextCore.swift Apps/SlayerAI.swiftpm/ScientificExpression.swift Apps/SlayerAI.swiftpm/CapabilityCore.swift Apps/SlayerAI.swiftpm/ChatImportCore.swift Tests/OmniCoreFixtures.swift -o /tmp/slayer-omni-tests
+          /tmp/slayer-omni-tests

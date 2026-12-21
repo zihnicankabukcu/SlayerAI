@@ -51,6 +51,16 @@ private struct ChatBody: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    library.update(conversationID) { $0.personalContext = ($0.personalContext == false) }
+                } label: {
+                    Image(systemName: conversation?.personalContext == false ? "brain.head.profile" : "brain")
+                        .foregroundStyle(conversation?.personalContext == false ? .orange : AssistantTheme.accent)
+                }
+                .disabled(runner.busy)
+                .accessibilityLabel(conversation?.personalContext == false ? "Kişisel bağlamı aç" : "Kişisel bağlamı kapat")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button { filesSheet = true } label: {
                     let count = (conversation?.files.count ?? 0)
                     Image(systemName: count > 0 ? "doc.on.doc.fill" : "doc.on.doc")

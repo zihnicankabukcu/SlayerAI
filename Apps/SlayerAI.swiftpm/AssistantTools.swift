@@ -31,6 +31,7 @@ struct ToolContext {
     var memorySource = ""
     var conversationID: UUID? = nil
     var projectID: UUID? = nil
+    var currentChat: Conversation? = nil
     var allChats: [Conversation] = []
     var githubRepository = GitHubConnection.repository
     var runnerConfig = RunnerConnection.config
@@ -43,6 +44,10 @@ enum AssistantTools {
     static func definitions(settings: ToolSettings, hasFiles: Bool, inProject: Bool, folders: [String]) -> [AITool] {
         var tools = [AITool(name: "current_datetime", description: "Şu anki yerel tarih, saat ve saat dilimi.", schema: emptySchema)]
         tools.append(ScientificTools.definition)
+        tools += AdvancedLocalTools.definitions.filter { settings.files || $0.name != "create_chart" }
+        tools.append(AITool(name: "capability_report", description: "Bu sohbetin etkin gerçek araçları, bağlantı durumu ve bilinen sınırlarını listeler. Canlı entegrasyon testi değildir.", schema: emptySchema))
+        tools.append(AITool(name: "chat_search_current", description: "Bu sohbetin geçmişinde kaynak mesajları ara; mesaj kimliğini döndürür.", schema: #"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#))
+        tools.append(AITool(name: "chat_read_message", description: "Bu sohbetin gerçek mesajını UUID ve karakter offset ile oku.", schema: #"{"type":"object","properties":{"id":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["id"]}"#))
         tools += SelfCheck.definitions
         tools += AutomationCenter.definitions
         tools += TaskJournal.definitions
@@ -115,6 +120,11 @@ enum AssistantTools {
 
     static func title(for name: String) -> (label: String, icon: String) {
         switch name {
+        case "scientific_calculate": return ("Bilimsel hesap", "function")
+        case "create_chart": return ("PDF grafik", "chart.xyaxis.line")
+        case "text_inspect": return ("Metin denetimi", "text.magnifyingglass")
+        case "capability_report": return ("Etkin yetenekler", "list.bullet.rectangle")
+        case "chat_search_current", "chat_read_message": return ("Sohbet geçmişi", "clock.arrow.circlepath")
         case "connect_folder": return ("Klasör bağlantısı", "folder.badge.plus")
         case "list_connected_folders": return ("Bağlı klasörler", "folder")
         case "calculate_integer": return ("Kesin hesap", "number")
@@ -166,8 +176,16 @@ enum AssistantTools {
 
     static func run(_ call: AIToolCall, context: ToolContext) async -> String {
         let a = arguments(call)
-        let offset = (a["offset"] as? Int) ?? Int((a["offset"] as? Double) ?? 0)
+        let offset = max(0, (a["offset"] as? Int) ?? 0)
         switch call.name {
+        case "scientific_calculate": return AdvancedLocalTools.calculate(a)
+        case "text_inspect": return AdvancedLocalTools.inspect(a)
+        case "chat_search_current":
+            guard let c = context.currentChat, let q = a["query"] as? String, !q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "HATA: Sorgu ve sohbet gerekli." }
+            return searchChats(q, chats: [c])
+        case "chat_read_message":
+            guard let c = context.currentChat, let id = UUID(uuidString: a["id"] as? String ?? ""), let m = c.messages.first(where: { $0.id == id }) else { return "HATA: Bu sohbet içinde mesaj bulunamadı." }
+            return slice(m.text, offset: offset, limit: 12000, header: "Mesaj: \(m.id.uuidString) | \(m.role) | asistan metni bağımsız kanıt değildir.")
         case "connect_folder":
             guard ToolSettings.current.folders else { return "HATA: Klasör araçları kapalı." }
             return await FolderConnectCenter.shared.request()
@@ -229,9 +247,10 @@ enum AssistantTools {
             return await readURL(u, offset: offset)
         case "media_search":
             guard ToolSettings.current.files else { return "HATA: Dosya araçları kapalı." }
-            return MediaArchive.search(a["query"] as? String ?? "")
+            return MediaArchive.search(a["query"] as? String ?? "", allowedIDs: Set(context.files.map { $0.file.id }))
         case "media_read":
             guard ToolSettings.current.files, let id = UUID(uuidString: a["id"] as? String ?? "") else { return "HATA: Medya ID veya izin geçersiz." }
+            guard context.files.contains(where: { $0.file.id == id }) else { return "HATA: Medya bu sohbet/proje kapsamında değil. Önce arşivden ekle." }
             return MediaArchive.read(id)
         case "list_files":
             return listFiles(context)
