@@ -48,6 +48,12 @@ jobs:
           fi
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
+      - name: Validate native chat interface contract
+        if: matrix.app == 'SlayerAI' && (inputs.app == 'both' || inputs.app == 'SlayerAI')
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/DynamicInterface.swift Apps/SlayerAI.swiftpm/ScientificExpression.swift Tests/DynamicInterfaceFixtures.swift -o "$RUNNER_TEMP/interface-check"
+          "$RUNNER_TEMP/interface-check"
+
       - name: Sign and upload ${{ matrix.app }} to TestFlight
         if: inputs.app == 'both' || inputs.app == matrix.app
         env:
