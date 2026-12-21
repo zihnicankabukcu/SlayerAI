@@ -24,7 +24,7 @@ enum TaskJournal {
     static let definitions = [
         AITool(name: "task_plan_read", description: "Bu konuşmanın kalıcı çok aşamalı görev planını ve geçmişini oku. Hiçbir görevi yürütmez.", schema: #"{"type":"object","properties":{}}"#),
         AITool(name: "task_plan_start", description: "Kullanıcının istediği çok aşamalı görev için 2–12 maddelik kalıcı plan aç. Aktif plan varsa üzerine yazmaz. Plan gerçek işlem/onay değildir.", schema: #"{"type":"object","properties":{"title":{"type":"string"},"steps":{"type":"array","items":{"type":"string"},"minItems":2,"maxItems":12}},"required":["title","steps"]}"#),
-        AITool(name: "task_plan_update", description: "Mevcut planın bir adımına gerçek ilerleme veya engel yaz. Plan UUID ve adım ID gerekir. done yalnız yapılan iş için; blocked gerçek engel, pending yeniden açar. Tüm adımlar done olunca plan kapanır. İptal yalnız kullanıcı isterse.", schema: #"{"type":"object","properties":{"id":{"type":"string"},"step":{"type":"integer"},"state":{"type":"string","enum":["done","blocked","pending","cancelled"]},"note":{"type":"string"}},"required":["id","state","note"]}"#)
+        AITool(name: "task_plan_update", description: "Mevcut planın bir adımına gerçek ilerleme veya engel yaz. Plan UUID ve adım ID gerekir. running gerçek çalışma başlangıcı, done yalnız yapılan iş için; blocked gerçek engel, pending yeniden açar. Tüm adımlar done olunca plan kapanır. İptal yalnız kullanıcı isterse.", schema: #"{"type":"object","properties":{"id":{"type":"string"},"step":{"type":"integer"},"state":{"type":"string","enum":["done","blocked","pending","running","cancelled"]},"note":{"type":"string"}},"required":["id","state","note"]}"#)
     ]
     private static func path(_ id: UUID) throws -> URL {
         guard WorkspaceStore.shared.error == nil else { throw WorkspaceError("Çalışma alanı bağlı değil.") }
@@ -74,7 +74,7 @@ enum TaskJournal {
                 }
                 if state == "cancelled" { plans[last].state = state }
                 else {
-                    guard ["done","blocked","pending"].contains(state), let step = args["step"] as? Int,
+                    guard ["done","blocked","pending","running"].contains(state), let step = args["step"] as? Int,
                           let i = plans[last].steps.firstIndex(where: { $0.id == step }) else { return "HATA: Geçersiz adım/durum." }
                     plans[last].steps[i].state = state
                     plans[last].steps[i].note = note
@@ -104,6 +104,15 @@ struct AgentDashboard: View {
     @AppStorage(TaskJournal.deepKey) private var deep = false
     @State private var entries: [Entry] = []
     @State private var errors: [String] = []
+    @State private var receipts: [ReceiptEntry] = []
+    @State private var selectedReceipt: ReceiptEntry?
+    @State private var confirming = false
+    struct ReceiptEntry: Identifiable {
+        let chatID: UUID
+        let chatTitle: String
+        let receipt: AgentReceipt
+        var id: UUID { receipt.id }
+    }
     struct Entry: Identifiable {
         let chatID: UUID
         let chatTitle: String
@@ -124,28 +133,74 @@ struct AgentDashboard: View {
                     Text(entry.plan.state == "open" ? "Açık" : entry.plan.state == "done" ? "Tamamlandı (bildirilen)" : "İptal").font(.caption)
                     ForEach(entry.plan.steps) { step in
                         VStack(alignment: .leading) {
-                            Label(step.title, systemImage: step.state == "done" ? "checkmark.circle" : step.state == "blocked" ? "exclamationmark.circle" : "circle")
+                            Label(step.title, systemImage: step.state == "done" ? "checkmark.circle" : step.state == "blocked" ? "exclamationmark.circle" : step.state == "running" ? "hourglass" : "circle")
                             if !step.note.isEmpty { Text(step.note).font(.caption).foregroundStyle(.secondary) }
                         }
                     }
                     Button("Sohbete git") { app.route = .chat(entry.chatID); app.settingsOpen = false }
+                    if entry.plan.state == "open" {
+                        Button("Göreve devam et") {
+                            app.route = .chat(entry.chatID)
+                            app.settingsOpen = false
+                            library.runner(for: entry.chatID).send("Açık görev planını ve işlem günlüğünü kontrol et; tamamlanmamış adımdan devam et. Belirsiz dış işlemleri tekrarlama.", attachments: [])
+                        }.disabled(library.runner(for: entry.chatID).busy)
+                    }
+                }
+            }
+            if !receipts.isEmpty {
+                Section("Kalıcı araç işlem günlüğü") {
+                    Text("Son çağrılar ve tüm çözümlenmemiş değişiklikler. Sonuç alındı, dış işlem doğrulandı anlamına gelmez.").font(.caption)
+                    ForEach(receipts) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(entry.receipt.tool).font(.subheadline)
+                            Text(entry.chatTitle + " · " + entry.receipt.state).font(.caption)
+                            Text(entry.receipt.started, style: .date).font(.caption2)
+                            Text(entry.receipt.started, style: .time).font(.caption2)
+                            if entry.receipt.unresolved {
+                                Button("Hedefi kontrol ettim · kilidi kaldır") {
+                                    selectedReceipt = entry
+                                    confirming = true
+                                }.disabled(library.isBusy)
+                            } else if entry.receipt.acknowledged != nil {
+                                Text("Kullanıcı tarafından incelendi").font(.caption2)
+                            }
+                        }
+                    }
                 }
             }
             ForEach(errors, id: \.self) { Text($0).font(.caption).foregroundStyle(.orange) }
         }
         .navigationTitle("Görev merkezi")
+        .confirmationDialog("İşlemi manuel olarak inceledin mi?", isPresented: $confirming, titleVisibility: .visible) {
+            Button("Kilidi kaldır (işlemi tekrar etmez)") {
+                if let entry = selectedReceipt, !library.isBusy {
+                    do { try AgentReceipts.acknowledge(entry.chatID, receipt: entry.id); refresh() }
+                    catch { errors.append(error.localizedDescription) }
+                }
+                selectedReceipt = nil
+            }
+            Button("Vazgeç", role: .cancel) { selectedReceipt = nil }
+        } message: {
+            Text("Gerçek hedefte işlemin durumunu kontrol etmeden kilidi kaldırma. Bu onay işlemin başarılı olduğunu kaydetmez ve yeniden yürütmez.")
+        }
         .task { refresh() }
         .refreshable { refresh() }
     }
     private func refresh() {
         var found: [Entry] = []
         var failures: [String] = []
+        var logs: [ReceiptEntry] = []
         for chat in library.conversations {
             do {
                 found += try TaskJournal.plans(chat.id).map { Entry(chatID: chat.id, chatTitle: chat.title, plan: $0) }
             } catch { failures.append("\(chat.title): \(error.localizedDescription)") }
+            do {
+                let all = try AgentReceipts.entries(chat.id)
+                logs += all.filter { receipt in receipt.unresolved || all.suffix(10).contains(where: { $0.id == receipt.id }) }.suffix(250).map { ReceiptEntry(chatID: chat.id, chatTitle: chat.title, receipt: $0) }
+            } catch { failures.append("\(chat.title) / araç günlüğü: \(error.localizedDescription)") }
         }
         entries = found.sorted { $0.plan.updated > $1.plan.updated }
+        receipts = logs.sorted { $0.receipt.started > $1.receipt.started }
         errors = failures
     }
 }

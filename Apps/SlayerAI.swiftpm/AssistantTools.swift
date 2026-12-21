@@ -71,7 +71,7 @@ enum AssistantTools {
             tools.append(AITool(name: "search_all_chats", description: "Kullanıcı açıkça diğer projeleri de aramak isterse tüm eski sohbetlerde arama yap. Her çağrı ayrı izin ister. Sonuçlar gerçek mesaj alıntılarıdır; model yanıtı kanıt değildir.", schema: #"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#))
             tools.append(AITool(name: "media_search", description: "Özel medya arşivinde dosya adı, tür, OCR, transkripsiyon ve önceki analiz metinlerini ara.", schema: #"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#))
             tools.append(AITool(name: "media_read", description: "media_search ile bulunan UUID için arşiv metinlerini ve önceki model yanıtlarını oku; görüntünün kendisi değildir.", schema: #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#))
-            if hasFiles {
+            if settings.files {
                 tools.append(AITool(
                     name: "list_files",
                     description: "Bu sohbetin, projenin ve mesajların dosyalarını listeler.",

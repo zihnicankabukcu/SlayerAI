@@ -1,0 +1,17 @@
+name: Agent receipt fixtures
+on:
+  push:
+    paths:
+      - 'Apps/SlayerAI.swiftpm/AgentRunCore.swift'
+      - 'Tests/AgentRunFixtures.swift'
+      - '.github/workflows/agent-run-tests.yml'
+  workflow_dispatch:
+jobs:
+  fixtures:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test retry guards and receipt retention
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/AgentRunCore.swift Tests/AgentRunFixtures.swift -o /tmp/agent-run-fixtures
+          /tmp/agent-run-fixtures
