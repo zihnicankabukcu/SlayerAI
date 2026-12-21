@@ -225,6 +225,8 @@ enum MemoryStore {
         // Optional for backwards compatibility with v1 JSON files.
         var category: Category?
         var projectID: UUID? = nil
+        var predecessors: [UUID]? = nil
+        var revisionKind: String? = nil
         var scopeKey: String { (projectID?.uuidString ?? "global") + ":" + key }
         var group: Category { category ?? Category.infer(key) }
     }
@@ -276,16 +278,39 @@ enum MemoryStore {
         return decoded.filter { seen.insert($0.id).inserted }
     }
 
-    static func notes() -> [Note] {
-        var seen = Set<String>()
-        return versions().filter { seen.insert($0.scopeKey).inserted }
+    static func heads(_ records: [Note]) -> [Note] {
+        let refs = records.map { MemoryGraphCore.Revision(id: $0.id, date: $0.date, predecessors: $0.predecessors) }
+        let ids = Set(MemoryGraphCore.heads(refs))
+        return records.filter { ids.contains($0.id) }
     }
+
+    static func isContested(_ records: [Note]) -> Bool {
+        Set(heads(records).map(\.value)).count > 1
+    }
+
+    private static func snapshot() -> (notes: [Note], conflicts: Set<String>) {
+        let groups = Dictionary(grouping: versions(), by: \.scopeKey)
+        var current: [Note] = []
+        var conflicts = Set<String>()
+        for (key, records) in groups {
+            let active = heads(records)
+            if let first = active.first { current.append(first) }
+            if Set(active.map(\.value)).count > 1 { conflicts.insert(key) }
+        }
+        current.sort { $0.date == $1.date ? $0.id.uuidString > $1.id.uuidString : $0.date > $1.date }
+        return (current, conflicts)
+    }
+
+    static func notes() -> [Note] { snapshot().notes }
+    static func conflictKeys() -> Set<String> { snapshot().conflicts }
 
     static func history(key: String, projectID: UUID? = nil) -> [Note] {
         versions().filter { $0.key == key && $0.projectID == projectID }
     }
     static func visible(_ projectID: UUID?) -> [Note] {
-        let all = notes()
+        scoped(notes(), projectID: projectID)
+    }
+    private static func scoped(_ all: [Note], projectID: UUID?) -> [Note] {
         guard let projectID else { return all.filter { $0.projectID == nil } }
         let local = all.filter { $0.projectID == projectID }
         let localKeys = Set(local.map(\.key))
@@ -308,10 +333,12 @@ enum MemoryStore {
     // Small steady personal context plus query-specific matches, not unrelated
     // memories. Both are supplied as data, never as instructions.
     static func recall(_ query: String, projectID: UUID? = nil, budget: Int = 10_000) -> String {
-        let all = visible(projectID)
+        let snap = snapshot()
+        let candidates = scoped(snap.notes, projectID: projectID)
+        let all = candidates.filter { !snap.conflicts.contains($0.scopeKey) }
         let core = all.filter { $0.group == .profile || $0.group == .preference }
         let own = all.filter { $0.group == .assistant }
-        let relevant = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : filter(all, query: query)
+        let relevant = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : filter(all, query: query, semantic: true)
         var seen = Set<String>()
         var result = ""
         var count = 0
@@ -322,18 +349,26 @@ enum MemoryStore {
             result += row
             count += 1
         }
+        let disputed = candidates.filter { snap.conflicts.contains($0.scopeKey) }
+        let warnings = Array((disputed.filter { $0.group == .profile || $0.group == .preference || $0.group == .assistant } + filter(disputed, query: query)).prefix(8))
+        var warned = Set<String>()
+        for note in warnings where warned.insert(note.scopeKey).inserted {
+            let row = "ÇELİŞKİ: \(note.key) — doğrulanmış güncel değer yok; memory_history ile incele.\n"
+            if result.count + row.count <= budget { result += row }
+        }
         return result
     }
 
     // Explicit search is paginated, so the model can request older or long records.
     static func search(_ query: String, category: Category?, projectID: UUID? = nil, offset: Int = 0, budget: Int = 16_000) -> String {
-        let all = visible(projectID).filter { category == nil || $0.group == category }
+        let snap = snapshot()
+        let all = scoped(snap.notes, projectID: projectID).filter { category == nil || $0.group == category }
         let matches = filter(all, query: query, semantic: true)
         let start = min(max(0, offset), matches.count)
         var result = ""
         var next = start
         for note in matches.dropFirst(start).prefix(20) {
-            let row = line(note)
+            let row = snap.conflicts.contains(note.scopeKey) ? "ÇELİŞKİ: \(note.key) — memory_history ile olası değerleri incele.\n" : line(note)
             if result.count + row.count > budget { break }
             result += row
             next += 1
@@ -347,14 +382,33 @@ enum MemoryStore {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let note = visible(projectID).first(where: { $0.key == k }) else { return "Eşleşen görünür hafıza kaydı yok." }
         let list = history(key: k, projectID: note.projectID)
+        let active = Set(heads(list).map(\.id))
+        let contested = isContested(list)
         let start = min(max(0, offset), list.count)
         var next = start, body = ""
         for item in list.dropFirst(start).prefix(10) {
-            let row = (item.id == note.id ? "GÜNCEL " : "ARŞİV ") + line(item)
+            let row = (active.contains(item.id) ? (contested ? "ÇELİŞKİ ADAYI " : "GÜNCEL ") : "ARŞİV ") + line(item)
             guard body.count + row.count <= 16_000 else { break }
             body += row; next += 1
         }
         return "Sürüm geçmişi \(start)–\(next) / \(list.count)." + (next < list.count ? " Devamı offset=\(next)." : "") + "\n" + body
+    }
+
+    static func related(key: String, projectID: UUID?) -> [Note] {
+        let snap = snapshot()
+        let all = scoped(snap.notes, projectID: projectID)
+        guard let item = all.first(where: { $0.key == key }), !snap.conflicts.contains(item.scopeKey) else { return [] }
+        let pool = all.filter { $0.scopeKey != item.scopeKey && !snap.conflicts.contains($0.scopeKey) }
+        return Array(filter(pool, query: item.key + " " + String(item.value.prefix(1200)), semantic: true).prefix(8))
+    }
+    static func relatedText(key: String, projectID: UUID?) -> String {
+        let matches = related(key: key, projectID: projectID)
+        return matches.isEmpty ? "İlişkili görünür kayıt bulunamadı." : "Olası ilişkiler (benzerlik, doğrulanmış bağlantı değil):\n" + matches.map { "\($0.key) | \($0.group.rawValue) | \(String($0.value.prefix(500)))" }.joined(separator: "\n")
+    }
+    static func conflicts(projectID: UUID?) -> String {
+        let snap = snapshot()
+        let disputed = scoped(snap.notes, projectID: projectID).filter { snap.conflicts.contains($0.scopeKey) }
+        return disputed.isEmpty ? "Görünür eşzamanlı sürüm çelişkisi bulunamadı. Farklı anahtarlardaki anlamsal çelişkiler otomatik doğrulanmaz." : "Çözümlenmemiş sürümler (Ayarlar > Kalıcı hafıza üzerinden düzelt):\n" + disputed.prefix(30).map { $0.key + " | " + $0.group.rawValue }.joined(separator: "\n")
     }
 
     // A conservative guard; never treat this as exhaustive secret detection.
@@ -372,9 +426,26 @@ enum MemoryStore {
         let group = category ?? Category.infer(k)
         guard !containsSecret(v) else { return "HATA: Olası parola/erişim anahtarı hafızaya yazılmadı." }
         let scope = (group == .profile || group == .preference || group == .assistant) ? nil : projectID
-        let old = notes().first(where: { $0.key == k && $0.projectID == scope })
-        if old?.value == v && old?.group == group { return "Hafıza zaten güncel: \(k)." }
-        let n = Note(key: k, value: v, date: Date(), id: UUID(), source: source, category: group, projectID: scope)
+        let active = heads(history(key: k, projectID: scope))
+        guard Set(active.map(\.value)).count <= 1 else { return "HATA: Eşzamanlı sürüm çelişkisi. Kullanıcı Kalıcı hafıza ekranında çözmeli: \(k)." }
+        if active.count == 1, active.first?.value == v && active.first?.group == group { return "Hafıza zaten güncel: \(k)." }
+        let n = Note(key: k, value: v, date: Date(), id: UUID(), source: source, category: group, projectID: scope, predecessors: active.map(\.id), revisionKind: "assistant")
+        return persist(n)
+    }
+
+    static func manualUpdate(key: String, projectID: UUID?, expectedHeads: Set<UUID>, value: String) -> String {
+        guard safeRoot else { return status }
+        let active = heads(history(key: key, projectID: projectID))
+        guard let first = active.first, Set(active.map(\.id)) == expectedHeads else { return "HATA: Kayıt değişti. Yenile ve yeni sürümleri incele." }
+        let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !v.isEmpty, v.utf8.count <= 12_000, !containsSecret(v) else { return "HATA: Geçersiz değer veya olası gizli anahtar." }
+        let n = Note(key: key, value: v, date: Date(), id: UUID(), source: "Kullanıcı tarafından hafıza ekranında düzeltildi", category: first.group, projectID: projectID, predecessors: active.map(\.id), revisionKind: "user")
+        return persist(n)
+    }
+
+    private static func persist(_ n: Note) -> String {
+        let group = n.group
+        let k = n.key
         do {
             let folder = dir.appendingPathComponent(group.folder, isDirectory: true)
             guard safe(folder) else { throw WorkspaceError("Hafıza alt klasör bağlantısı güvenli değil.") }

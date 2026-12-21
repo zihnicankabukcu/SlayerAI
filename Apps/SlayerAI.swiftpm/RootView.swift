@@ -556,10 +556,11 @@ struct ProfileEditor: View {
 
 struct MemoryOverview: View {
     @State private var notes: [MemoryStore.Note] = []
+    @State private var conflicts = Set<String>()
     @State private var query = ""
 
     private var filtered: [MemoryStore.Note] {
-        MemoryStore.filter(notes, query: query)
+        MemoryStore.filter(notes, query: query, semantic: true)
     }
 
     var body: some View {
@@ -584,7 +585,11 @@ struct MemoryOverview: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(note.key).font(.headline)
-                                    Text(note.value).lineLimit(3)
+                                    if conflicts.contains(note.scopeKey) {
+                                        Label("Çözümlenmemiş sürüm çelişkisi", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                                    } else {
+                                        Text(note.value).lineLimit(3)
+                                    }
                                     Text((note.projectID == nil ? "Genel · " : "Proje · ") + note.date.formatted()).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -597,8 +602,12 @@ struct MemoryOverview: View {
         }
         .navigationTitle("Kalıcı hafıza")
         .searchable(text: $query, prompt: "Hafızada ara")
-        .onAppear { notes = MemoryStore.notes() }
-        .refreshable { notes = MemoryStore.notes() }
+        .onAppear { reload() }
+        .refreshable { reload() }
+    }
+    private func reload() {
+        notes = MemoryStore.notes()
+        conflicts = MemoryStore.conflictKeys()
     }
 }
 
@@ -606,20 +615,72 @@ private struct MemoryRecordHistory: View {
     let key: String
     let projectID: UUID?
     @State private var revisions: [MemoryStore.Note] = []
+    @State private var related: [MemoryStore.Note] = []
+    @State private var draft = ""
+    @State private var result = ""
+    @State private var editing = false
+    private var headIDs: Set<UUID> { Set(MemoryStore.heads(revisions).map(\.id)) }
+    private var contested: Bool { MemoryStore.isContested(revisions) }
 
     var body: some View {
         List {
+            if contested {
+                Section("Çelişki") {
+                    Label("Birden fazla güncel aday var. Asistan kesin bilgi olarak kullanmaz.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
+            }
+            if !revisions.isEmpty {
+                Section("Düzeltme") {
+                    if editing {
+                        TextEditor(text: $draft).frame(minHeight: 120)
+                        Button("Yeni sürüm olarak kaydet") {
+                            result = MemoryStore.manualUpdate(key: key, projectID: projectID, expectedHeads: headIDs, value: draft)
+                            if result.hasPrefix("Hafıza kaydedildi:") { editing = false; reload() }
+                        }.disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Vazgeç", role: .cancel) { editing = false }
+                    } else {
+                        Button(contested ? "Çelişkiyi çöz" : "Kaydı düzelt") {
+                            draft = contested ? "" : (revisions.first(where: { headIDs.contains($0.id) })?.value ?? "")
+                            editing = true
+                        }
+                    }
+                    if !result.isEmpty { Text(result).font(.caption).textSelection(.enabled) }
+                }
+            }
             ForEach(revisions, id: \.id) { note in
-                Section(note.id == revisions.first?.id ? "Güncel kayıt" : "Önceki sürüm") {
+                Section(headIDs.contains(note.id) ? (contested ? "Çelişki adayı" : "Güncel kayıt") : "Önceki sürüm") {
                     Text(note.value).textSelection(.enabled)
+                    if editing && headIDs.contains(note.id) {
+                        Button("Bu değeri düzenle") { draft = note.value }
+                    }
                     Label(note.group.title, systemImage: note.group.icon)
                     Text(note.date.formatted()).foregroundStyle(.secondary)
                     Text(note.source).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    if note.revisionKind == "user" { Text("Kullanıcı düzeltmesi").font(.caption) }
+                }
+            }
+            if !related.isEmpty {
+                Section("İlişkili kayıtlar (benzerlik)") {
+                    ForEach(related, id: \.id) { note in
+                        NavigationLink {
+                            MemoryRecordHistory(key: note.key, projectID: note.projectID)
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(note.key).font(.headline)
+                                Text(note.value).lineLimit(2).font(.caption)
+                            }
+                        }
+                    }
                 }
             }
         }
         .navigationTitle(key)
-        .onAppear { revisions = MemoryStore.history(key: key, projectID: projectID) }
-        .refreshable { revisions = MemoryStore.history(key: key, projectID: projectID) }
+        .onAppear { if !editing { reload() } }
+        .refreshable { editing = false; reload() }
+    }
+    private func reload() {
+        revisions = MemoryStore.history(key: key, projectID: projectID)
+        related = MemoryStore.related(key: key, projectID: projectID)
     }
 }

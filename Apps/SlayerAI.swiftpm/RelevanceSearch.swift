@@ -16,7 +16,12 @@ enum RelevanceSearch {
         ["yazilim","kod","software","code","github"],
         ["oyun","rpg","game","kampanya"],
         ["saglik","health","tahlil","labtest"],
-        ["kitap","roman","book","reading"]
+        ["kitap","roman","book","reading"],
+        ["tercih","preference","uslup","style","format"],
+        ["duzeltme","düzelt","correction","revision","surum"],
+        ["hedef","amac","goal","objective"],
+        ["icloud","senkron","esitleme","sync"],
+        ["model","yapay","zeka","assistant","agent"]
     ]
     static func normalize(_ value: String) -> String {
         value.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: Locale(identifier: "tr_TR"))
@@ -37,14 +42,21 @@ enum RelevanceSearch {
         let phrase = normalize(q)
         let aliases = concepts.filter { group in group.contains { word in terms.contains { matches($0,word) } } }
         var ranked: [(index: Int, score: Double)] = []
+        let docs = texts.map { tokens(String($0.prefix(16000))) }
+        // Prefer distinctive matches, rather than common terms repeated in many notes.
+        var weights: [String: Double] = [:]
+        for term in terms {
+            let count = docs.filter { words in words.contains { matches(term, $0) } }.count
+            weights[term] = semantic ? 1 + log((Double(texts.count) + 1) / (Double(count) + 1)) : 1
+        }
         // Sentence embedding only if system provides it for the detected language.
-        // Bounded to small explicit memory searches; a nil model uses lexical ranking.
+        // Bounded to small memory searches; a nil model uses lexical ranking.
         let language = NLLanguageRecognizer.dominantLanguage(for: q)
         let embedding: NLEmbedding? = semantic && texts.count <= 120 && terms.count >= 2 ? language.flatMap { NLEmbedding.sentenceEmbedding(for: $0) } : nil
         for (i, raw) in texts.enumerated() {
             let doc = String(raw.prefix(16000))
-            let words = tokens(doc)
-            var score = Double(terms.filter { t in words.contains { matches(t,$0) } }.count) * 5
+            let words = docs[i]
+            var score = terms.filter { t in words.contains { matches(t,$0) } }.reduce(0.0) { $0 + 5 * (weights[$1] ?? 1) }
             if normalize(doc).contains(phrase) { score += 8 }
             for group in aliases where group.contains(where: { alias in words.contains { matches(alias,$0) } }) { score += 1.5 }
             if let embedding, language == NLLanguageRecognizer.dominantLanguage(for: String(doc.prefix(500))) {

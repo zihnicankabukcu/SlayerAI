@@ -56,6 +56,8 @@ enum AssistantTools {
             tools.append(AITool(name: "memory_search", description: "Kendi kalıcı hafızandaki güncel kayıtları ara. Boş query son kayıtları gösterir; category ile sınırlayabilir, offset ile devam edebilirsin. Kategori all tümü demektir. İzin gerekmez.",
                                 schema: #"{"type":"object","properties":{"query":{"type":"string"},"category":{"type":"string","enum":["all","profile","preference","assistant","project","history","knowledge","general"]},"offset":{"type":"integer","minimum":0}},"required":["query"]}"#))
             tools.append(AITool(name: "memory_history", description: "Görünür bir hafıza anahtarının önceki sürümlerini kaynak ve tarihleriyle oku. Önce memory_search ile key bul. Projeler arası erişim yok. Eski sürüm güncel bilgi değildir.", schema: #"{"type":"object","properties":{"key":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["key"]}"#))
+            tools.append(AITool(name: "memory_related", description: "Bir görünür kayıtla benzer konulu diğer kayıtları getirir. Benzerlik kesin olgu veya bağlantı değildir.", schema: #"{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}"#))
+            tools.append(AITool(name: "memory_conflicts", description: "Aynı anahtardaki çözümlenmemiş eşzamanlı sürümleri listeler. Başka proje veya gizli kayıt yok.", schema: emptySchema))
             tools.append(AITool(name: "memory_write", description: "Kalıcı, doğrulanmış kullanıcı bilgisi, tercih, kendi çalışma belleğin (assistant: gerçek çalışma deneyiminden öğrenilen yöntem ve düzeltmeler), proje, ortak geçmiş veya öğrenilmiş bilgiyi kategoriye göre kaydet. Kendi belleğine yazmak için ayrıca izin isteme. Aynı key güncellenir, eski sürüm korunur. Bilgi kaynağını içerikte belirt. Sırları kaydetme; hassas bilgileri açık istek olmadan kaydetme.",
                                 schema: #"{"type":"object","properties":{"key":{"type":"string"},"content":{"type":"string"},"category":{"type":"string","enum":["profile","preference","assistant","project","history","knowledge","general"]}},"required":["key","content","category"]}"#))
         }
@@ -119,6 +121,8 @@ enum AssistantTools {
         case "python_run", "python_status", "python_cancel": return ("Python sunucusu", "terminal")
         case "analyze_table": return ("Tablo analizi", "tablecells")
         case "memory_history": return ("Hafıza geçmişi", "clock.arrow.circlepath")
+        case "memory_related": return ("İlişkili anılar", "point.3.connected.trianglepath.dotted")
+        case "memory_conflicts": return ("Bellek çelişkileri", "exclamationmark.triangle")
         case let n where n.hasPrefix("automation_"): return ("Otomasyon", "clock.badge.checkmark")
         case "expert_consult": return ("Uzman ajan", "person.2.wave.2")
         case "expert_read": return ("Uzman yanıtı", "doc.text.magnifyingglass")
@@ -205,6 +209,12 @@ enum AssistantTools {
         case "memory_history":
             guard MemoryStore.enabled, let key = a["key"] as? String else { return "HATA: Hafıza veya key yok." }
             return MemoryStore.visibleHistory(key: key, projectID: context.projectID, offset: offset)
+        case "memory_related":
+            guard MemoryStore.enabled, let key = a["key"] as? String else { return "HATA: Hafıza veya key yok." }
+            return MemoryStore.relatedText(key: key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), projectID: context.projectID)
+        case "memory_conflicts":
+            guard MemoryStore.enabled else { return MemoryStore.status }
+            return MemoryStore.conflicts(projectID: context.projectID)
         case "memory_write":
             guard !Task.isCancelled else { return "HATA: İptal edildi." }
             let raw = a["category"] as? String ?? ""
