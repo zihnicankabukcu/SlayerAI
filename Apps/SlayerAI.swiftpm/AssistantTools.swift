@@ -46,6 +46,7 @@ enum AssistantTools {
         tools += SelfCheck.definitions
         tools += AutomationCenter.definitions
         tools += TaskJournal.definitions
+        if ExpertEngine.enabled { tools += ExpertEngine.definitions }
         if settings.web { tools.append(ResearchTools.definition) }
         if RunnerConnection.config != nil { tools += RunnerTools.definitions }
         tools += LocalAgentTools.definitions.filter { settings.files || !["create_artifact", "revise_artifact"].contains($0.name) }
@@ -119,6 +120,9 @@ enum AssistantTools {
         case "analyze_table": return ("Tablo analizi", "tablecells")
         case "memory_history": return ("Hafıza geçmişi", "clock.arrow.circlepath")
         case let n where n.hasPrefix("automation_"): return ("Otomasyon", "clock.badge.checkmark")
+        case "expert_consult": return ("Uzman ajan", "person.2.wave.2")
+        case "expert_read": return ("Uzman yanıtı", "doc.text.magnifyingglass")
+        case "expert_history": return ("Uzman günlüğü", "clock.arrow.circlepath")
         case "self_check": return ("Sistem denetimi", "stethoscope")
         case "audit_current_run": return ("Araç denetimi", "checklist")
         case "analyze_numbers": return ("İstatistik / regresyon", "chart.xyaxis.line")
@@ -151,6 +155,7 @@ enum AssistantTools {
 
     static func summary(_ call: AIToolCall) -> String {
         let a = arguments(call)
+        if call.name == "expert_consult" { return ExpertCore.Role(rawValue: a["role"] as? String ?? "")?.title ?? "Uzman" }
         let v = (a["query"] ?? a["url"] ?? a["name"] ?? a["path"] ?? a["folder"] ?? a["key"]) as? String ?? ""
         return String(v.prefix(80))
     }

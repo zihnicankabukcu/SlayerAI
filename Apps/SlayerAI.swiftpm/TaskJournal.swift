@@ -102,11 +102,18 @@ struct AgentDashboard: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var app: AppState
     @AppStorage(TaskJournal.deepKey) private var deep = false
+    @AppStorage(ExpertEngine.enabledKey) private var expertsEnabled = true
+    @State private var expertEntries: [ExpertEntry] = []
     @State private var entries: [Entry] = []
     @State private var errors: [String] = []
     @State private var receipts: [ReceiptEntry] = []
     @State private var selectedReceipt: ReceiptEntry?
     @State private var confirming = false
+    struct ExpertEntry: Identifiable {
+        let title: String
+        let record: ExpertCore.Record
+        var id: UUID { record.id }
+    }
     struct ReceiptEntry: Identifiable {
         let chatID: UUID
         let chatTitle: String
@@ -124,6 +131,30 @@ struct AgentDashboard: View {
             Section {
                 Toggle("Derin görev modu (32 model adımı)", isOn: $deep)
                 Text("Normal mod 16 adım. Derin mod daha fazla API maliyeti ve süre oluşturabilir. Plan cihaz askıya alındığında kendi başına devam etmez. Aynı sohbette 'devam et' diyerek sürdür.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Uzman ajan motoru") {
+                Toggle("Uzman ajanları kullan", isOn: $expertsEnabled)
+                Text("Ayrı model çağrıları · normal 3 / derin 6 danışma. Ek API maliyeti oluşur. Uzmanların araç, bellek yazma veya dış işlem yetkisi yoktur.").font(.footnote).foregroundStyle(.secondary)
+                ForEach(ExpertCore.Role.allCases) { role in
+                    Label(role.title, systemImage: "person.crop.circle").font(.subheadline)
+                }
+            }
+            if !expertEntries.isEmpty {
+                Section("Son uzman çağrıları") {
+                    ForEach(expertEntries) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(entry.record.role.title).font(.subheadline)
+                            Text(entry.title + " · " + entry.record.state.rawValue.uppercased()).font(.caption)
+                            Text(entry.record.provider + "/" + entry.record.model).font(.caption2).foregroundStyle(.secondary)
+                            Text(entry.record.started, style: .date).font(.caption2)
+                            if entry.record.state == .started {
+                                Text("Tamamlanma bilinmiyor; otomatik yeniden çalışmaz.").font(.caption2).foregroundStyle(.orange)
+                            } else if entry.record.state == .returned {
+                                Text("Model yanıtı alındı; doğrulama değildir.").font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
             }
             if entries.isEmpty { Text("Henüz kayıtlı görev planı yok.").foregroundStyle(.secondary) }
             ForEach(entries) { entry in
@@ -190,7 +221,10 @@ struct AgentDashboard: View {
         var found: [Entry] = []
         var failures: [String] = []
         var logs: [ReceiptEntry] = []
+        var expertLogs: [ExpertEntry] = []
         for chat in library.conversations {
+            do { expertLogs += try ExpertEngine.records(chat.id).suffix(10).map { ExpertEntry(title: chat.title, record: $0) } }
+            catch { failures.append("\(chat.title) / uzman günlüğü: \(error.localizedDescription)") }
             do {
                 found += try TaskJournal.plans(chat.id).map { Entry(chatID: chat.id, chatTitle: chat.title, plan: $0) }
             } catch { failures.append("\(chat.title): \(error.localizedDescription)") }
@@ -200,6 +234,7 @@ struct AgentDashboard: View {
             } catch { failures.append("\(chat.title) / araç günlüğü: \(error.localizedDescription)") }
         }
         entries = found.sorted { $0.plan.updated > $1.plan.updated }
+        expertEntries = Array(expertLogs.sorted { $0.record.started > $1.record.started }.prefix(100))
         receipts = logs.sorted { $0.receipt.started > $1.receipt.started }
         errors = failures
     }

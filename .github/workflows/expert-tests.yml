@@ -1,0 +1,22 @@
+name: Expert engine fixtures
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Apps/SlayerAI.swiftpm/ExpertCore.swift'
+      - 'Apps/SlayerAI.swiftpm/ExpertEngine.swift'
+      - 'Tests/ExpertFixtures.swift'
+      - '.github/workflows/expert-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile and execute specialist policy
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/ExpertCore.swift Tests/ExpertFixtures.swift -o "$RUNNER_TEMP/expert-fixtures"
+          "$RUNNER_TEMP/expert-fixtures"
