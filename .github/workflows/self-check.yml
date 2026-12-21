@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'Apps/SlayerAI.swiftpm/SelfCheck.swift'
+      - 'Apps/SlayerAI.swiftpm/FileSearchCore.swift'
+      - 'SlayerKit/Sources/SlayerKit/AIUsageLedger.swift'
+      - 'SlayerKit/Sources/SlayerKit/AIClient.swift'
       - 'Apps/SlayerAI.swiftpm/WorkspaceStore.swift'
       - 'Apps/SlayerAI.swiftpm/LocalAgentTools.swift'
       - 'Apps/SlayerAI.swiftpm/TableTools.swift'
@@ -31,5 +34,6 @@ jobs:
             awk '/    static func containsSecret\(/{p=1} /    static func write\(key:/{p=0} p' Apps/SlayerAI.swiftpm/WorkspaceStore.swift;
             echo '}';
           } > "$RUNNER_TEMP/MemoryPolicy.swift"
-          swiftc -parse-as-library -swift-version 5 "$RUNNER_TEMP/SelfCheck.swift" "$RUNNER_TEMP/TableTools.swift" "$RUNNER_TEMP/ScientificTools.swift" "$RUNNER_TEMP/MemoryPolicy.swift" "$RUNNER_TEMP/LocalAgentTools.swift" Tests/SelfCheckFixtures.swift -o "$RUNNER_TEMP/self-check"
+          { echo "import Foundation"; sed -n '/^public struct AIUsageDelta:/,/^}/p' SlayerKit/Sources/SlayerKit/AIClient.swift; } > "$RUNNER_TEMP/UsageDelta.swift"
+          swiftc -parse-as-library -swift-version 5 "$RUNNER_TEMP/SelfCheck.swift" "$RUNNER_TEMP/TableTools.swift" "$RUNNER_TEMP/ScientificTools.swift" "$RUNNER_TEMP/MemoryPolicy.swift" "$RUNNER_TEMP/LocalAgentTools.swift" "$RUNNER_TEMP/UsageDelta.swift" SlayerKit/Sources/SlayerKit/AIProvider.swift SlayerKit/Sources/SlayerKit/AIUsageLedger.swift Apps/SlayerAI.swiftpm/FileSearchCore.swift Tests/SelfCheckFixtures.swift -o "$RUNNER_TEMP/self-check"
           "$RUNNER_TEMP/self-check"

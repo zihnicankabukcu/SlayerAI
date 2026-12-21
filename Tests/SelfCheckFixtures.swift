@@ -8,7 +8,7 @@ struct AITool {
     static func main() {
         let checks = SelfCheck.run()
         print(SelfCheck.report(checks))
-        precondition(checks.count == 11 && checks.allSatisfy(\.passed), "Local fixture failed")
+        precondition(checks.count == 13 && checks.allSatisfy(\.passed), "Local fixture failed")
         precondition(SelfCheck.report(checks).contains("NOT TESTED"))
     }
 }
