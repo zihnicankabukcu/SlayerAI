@@ -11,6 +11,12 @@ on:
       - 'Apps/SlayerAI.swiftpm/ScientificExpression.swift'
       - 'Tests/DynamicInterfaceFixtures.swift'
       - '.github/workflows/dynamic-interface.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Apps/SlayerAI.swiftpm/**'
+      - 'Tests/DynamicInterfaceFixtures.swift'
+      - '.github/workflows/dynamic-interface.yml'
   workflow_dispatch:
 permissions:
   contents: read
