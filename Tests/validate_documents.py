@@ -28,6 +28,16 @@ assert s["B2"].value == 12.75 and s["B2"].data_type == "n"
 assert s["C2"].value is True and s["C3"].value is False
 assert s["D2"].value == "=1+1" and s["D2"].data_type == "s"
 assert s.freeze_panes == "A2" and w["İkinci"]["A2"].value == 42
+assert s["E2"].value == "=B2*2" and s["E2"].data_type == "f"
+assert s["E3"].value == "=SUM(B2:B3)"
+assert w.calculation.fullCalcOnLoad
+assert len(s._charts) == 1 and len(s._charts[0].series) == 2
+assert s._charts[0].series[0].val.numRef.f == "'Ölçüm'!$B$2:$B$3"
+assert s._charts[0].series[1].val.numRef.f == "'Ölçüm'!$E$2:$E$3"
+assert s._charts[0].series[0].cat.strRef.strCache.pt[0].v == "A"
+assert len(w["İkinci"]._charts) == 1
+assert type(w["İkinci"]._charts[0]).__name__ == "LineChart"
+assert load_workbook(root / "fixture.xlsx", data_only=True)["Ölçüm"]["E2"].value is None
 p = Presentation(root / "fixture.pptx")
 assert len(p.slides) == 2
 assert p.slides[0].shapes[0].text == "Kimya & analiz"

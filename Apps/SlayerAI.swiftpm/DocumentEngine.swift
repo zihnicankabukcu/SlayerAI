@@ -100,6 +100,127 @@ enum DocumentEngine {
         return result
     }
 
+
+    /// Explicit formula objects only. A deliberately limited local A1 grammar excludes
+    /// external workbooks, arbitrary functions, URLs, macros and dynamic references.
+    static func formula(_ input: String) throws -> String {
+        let value = input.hasPrefix("=") ? String(input.dropFirst()) : input
+        guard value.utf8.count <= 512, !value.isEmpty,
+              value.range(of: #"^[A-Za-z0-9.$+*/^(),: \t-]+$"#, options: .regularExpression) != nil else {
+            throw DocumentError.invalid("Formül: yalnız yerel hücre ve temel aritmetik")
+        }
+        let pattern = #"\$?[A-Z]{1,2}\$?[1-9][0-9]{0,3}|[0-9]+(?:\.[0-9]+)?|[A-Z]+|[+*/^(),:\-]"#
+        let upper = value.uppercased().replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\t", with: "")
+        let regex = try NSRegularExpression(pattern: pattern)
+        let ns = upper as NSString
+        let tokens = regex.matches(in: upper, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
+        guard tokens.joined() == upper, tokens.count <= 128 else { throw DocumentError.invalid("Geçersiz formül") }
+        var i = 0
+        func take(_ t: String) -> Bool {
+            guard i < tokens.count, tokens[i] == t else { return false }
+            i += 1; return true
+        }
+        func cell() -> Bool {
+            guard i < tokens.count else { return false }
+            let t = tokens[i].replacingOccurrences(of: "$", with: "")
+            let letters = String(t.prefix(while: { $0.isLetter }))
+            let digits = String(t.dropFirst(letters.count))
+            guard !letters.isEmpty, let row = Int(digits), (1...5000).contains(row) else { return false }
+            let col = letters.utf8.reduce(0) { $0 * 26 + Int($1) - 64 }
+            guard (1...64).contains(col) else { return false }
+            i += 1; return true
+        }
+        func atom() -> Bool {
+            if take("+") || take("-") { return atom() }
+            if take("(") { return expression() && take(")") }
+            if i < tokens.count, ["SUM","AVERAGE","MIN","MAX","COUNT"].contains(tokens[i]) {
+                i += 1
+                guard take("(") else { return false }
+                repeat {
+                    if cell() {
+                        if take(":") && !cell() { return false }
+                    } else if !expression() { return false }
+                } while take(",")
+                return take(")")
+            }
+            if cell() { return true }
+            if i < tokens.count, let n = Double(tokens[i]), n.isFinite { i += 1; return true }
+            return false
+        }
+        func expression() -> Bool {
+            guard atom() else { return false }
+            while i < tokens.count, ["+","-","*","/","^"].contains(tokens[i]) {
+                i += 1
+                guard atom() else { return false }
+            }
+            return true
+        }
+        guard expression(), i == tokens.count else { throw DocumentError.invalid("Formül desteklenmiyor") }
+        return upper
+    }
+
+    /// One editable chart per worksheet, referring to the actual worksheet cells.
+    static func addChart(_ config: Any, rows: [[Any]], name: String, sheet: Int, width: Int,
+                         entries: inout [String: String], overrides: inout [(String,String)]) throws -> String {
+        guard let c = config as? [String: Any], let kind = c["type"] as? String, ["bar","line"].contains(kind),
+              let title = c["title"] as? String, !title.isEmpty, title.count <= 120, validXML(title),
+              let cat = c["categoryColumn"] as? Int, let vals = c["valueColumns"] as? [Int],
+              (1...width).contains(cat), (1...5).contains(vals.count), Set(vals).count == vals.count,
+              vals.allSatisfy({ (1...width).contains($0) && $0 != cat }), (2...501).contains(rows.count)
+        else { throw DocumentError.invalid("Grafik: bar/line, başlık, 1 tabanlı kategori/değer sütunları, 1–500 veri satırı") }
+        func at(_ r: Int, _ col: Int) -> Any? { rows[r].indices.contains(col - 1) ? rows[r][col - 1] : nil }
+        func label(_ value: Any?) -> String? {
+            if let s = value as? String, validXML(s), s.count <= 240 { return s }
+            if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite { return n.stringValue }
+            return nil
+        }
+        let labels = (1..<rows.count).compactMap { label(at($0, cat)) }
+        guard labels.count == rows.count - 1 else { throw DocumentError.invalid("Grafik kategorileri boş/geçersiz") }
+        let prefix = "'" + name.replacingOccurrences(of: "'", with: "''") + "'!"
+        func range(_ col: Int, _ start: Int, _ end: Int) -> String {
+            let letter = column(col - 1)
+            return escape(prefix + "$" + letter + "$" + String(start) + ":$" + letter + "$" + String(end))
+        }
+        let categories = "<c:cat><c:strRef><c:f>\(range(cat,2,rows.count))</c:f><c:strCache><c:ptCount val=\"\(labels.count)\"/>" +
+            labels.enumerated().map { "<c:pt idx=\"\($0.offset)\"><c:v>\(escape($0.element))</c:v></c:pt>" }.joined() + "</c:strCache></c:strRef></c:cat>"
+        var series = ""
+        for (i,col) in vals.enumerated() {
+            guard let header = label(at(0,col)), !header.isEmpty else { throw DocumentError.invalid("Grafik seri başlığı eksik") }
+            var points = ""
+            for r in 1..<rows.count {
+                guard let v = at(r,col) else { continue }
+                if v is NSNull { continue }
+                if let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite {
+                    points += "<c:pt idx=\"\(r-1)\"><c:v>\(n.stringValue)</c:v></c:pt>"
+                } else if let obj = v as? [String: Any], let raw = obj["formula"] as? String, obj.count == 1 {
+                    _ = try formula(raw) // no fabricated cached formula result
+                } else { throw DocumentError.invalid("Grafik değerleri sayı, formül veya boş olmalı") }
+            }
+            let tx = "<c:tx><c:strRef><c:f>\(range(col,1,1))</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>\(escape(header))</c:v></c:pt></c:strCache></c:strRef></c:tx>"
+            let values = "<c:val><c:numRef><c:f>\(range(col,2,rows.count))</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"\(labels.count)\"/>\(points)</c:numCache></c:numRef></c:val>"
+            series += "<c:ser><c:idx val=\"\(i)\"/><c:order val=\"\(i)\"/>\(tx)\(categories)\(values)</c:ser>"
+        }
+        let axisIDs = "<c:axId val=\"10\"/><c:axId val=\"20\"/>"
+        let plot = kind == "bar" ? "<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/>\(series)\(axisIDs)</c:barChart>" : "<c:lineChart><c:grouping val=\"standard\"/>\(series)\(axisIDs)</c:lineChart>"
+        let axes = """
+        <c:catAx><c:axId val="10"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="b"/><c:tickLblPos val="nextTo"/><c:crossAx val="20"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx><c:valAx><c:axId val="20"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="l"/><c:majorGridlines/><c:tickLblPos val="nextTo"/><c:crossAx val="10"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>
+        """
+        let chartNS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+        let chartPath = "xl/charts/chart\(sheet).xml", drawingPath = "xl/drawings/drawing\(sheet).xml"
+        entries[chartPath] = xml + """
+        <c:chartSpace xmlns:c="\(chartNS)" xmlns:a="\(aNS)"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>\(escape(title))</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:plotArea><c:layout/>\(plot)\(axes)</c:plotArea><c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>
+        """
+        let drawNS = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+        entries[drawingPath] = xml + """
+        <xdr:wsDr xmlns:xdr="\(drawNS)" xmlns:a="\(aNS)" xmlns:r="\(relNS)"><xdr:twoCellAnchor><xdr:from><xdr:col>\(width + 1)</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>\(width + 10)</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>19</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="1" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="\(chartNS)"><c:chart xmlns:c="\(chartNS)" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>
+        """
+        entries["xl/drawings/_rels/drawing\(sheet).xml.rels"] = rels([("rId1","chart","../charts/chart\(sheet).xml")])
+        entries["xl/worksheets/_rels/sheet\(sheet).xml.rels"] = rels([("rId1","drawing","../drawings/drawing\(sheet).xml")])
+        overrides.append((chartPath,"drawingml.chart+xml"))
+        overrides.append((drawingPath,"drawing+xml"))
+        return "<drawing r:id=\"rId1\"/>"
+    }
+
     private static func workbook(_ content: String) throws -> [String: String] {
         guard let sheets = try json(content)["sheets"] as? [[String: Any]], (1...20).contains(sheets.count) else {
             throw DocumentError.invalid("Excel için 1–20 sheets nesnesi gerekli")
@@ -132,13 +253,17 @@ enum DocumentEngine {
                         let isBool = CFGetTypeID(n) == CFBooleanGetTypeID()
                         let text = isBool ? (n.boolValue ? "1" : "0") : n.stringValue
                         cells += "<c r=\"\(ref)\" s=\"\(style)\" t=\"\(isBool ? "b" : "n")\"><v>\(text)</v></c>"
-                    } else { throw DocumentError.invalid("Hücre yalnız metin, sayı, boolean veya null olabilir") }
+                    } else if let obj = value as? [String: Any], obj.count == 1, let raw = obj["formula"] as? String {
+                        let safe = try formula(raw)
+                        cells += "<c r=\"\(ref)\" s=\"\(style)\" t=\"n\"><f>\(escape(safe))</f></c>"
+                    } else { throw DocumentError.invalid("Hücre yalnız metin, sayı, boolean, null veya açık formula nesnesi olabilir") }
                 }
                 rowXML += "<row r=\"\(ri + 1)\">\(cells)</row>"
             }
             let n = i + 1, path = "xl/worksheets/sheet\(n).xml"
             let cols = widths.enumerated().map { "<col min=\"\($0.offset + 1)\" max=\"\($0.offset + 1)\" width=\"\($0.element)\" customWidth=\"1\"/>" }.joined()
-            entries[path] = xml + "<worksheet xmlns=\"\(sheetNS)\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/><selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><cols>\(cols)</cols><sheetData>\(rowXML)</sheetData></worksheet>"
+            let drawing = try sheet["chart"].map { try addChart($0, rows: rows, name: name, sheet: n, width: width, entries: &entries, overrides: &overrides) } ?? ""
+            entries[path] = xml + "<worksheet xmlns=\"\(sheetNS)\" xmlns:r=\"\(relNS)\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/><selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><cols>\(cols)</cols><sheetData>\(rowXML)</sheetData>\(drawing)</worksheet>"
             sheetTags += "<sheet name=\"\(escape(name))\" sheetId=\"\(n)\" r:id=\"rId\(n)\"/>"
             relationships.append(("rId\(n)","worksheet","worksheets/sheet\(n).xml"))
             overrides.append((path,"spreadsheetml.worksheet+xml"))
@@ -147,7 +272,7 @@ enum DocumentEngine {
         entries["[Content_Types].xml"] = types(overrides)
         entries["_rels/.rels"] = rels([("rId1","officeDocument","xl/workbook.xml")])
         entries["xl/_rels/workbook.xml.rels"] = rels(relationships)
-        entries["xl/workbook.xml"] = xml + "<workbook xmlns=\"\(sheetNS)\" xmlns:r=\"\(relNS)\"><bookViews><workbookView/></bookViews><sheets>\(sheetTags)</sheets></workbook>"
+        entries["xl/workbook.xml"] = xml + "<workbook xmlns=\"\(sheetNS)\" xmlns:r=\"\(relNS)\"><bookViews><workbookView/></bookViews><sheets>\(sheetTags)</sheets><calcPr calcId=\"191029\" fullCalcOnLoad=\"1\" forceFullCalc=\"1\"/></workbook>"
         entries["xl/styles.xml"] = xml + """
         <styleSheet xmlns="\(sheetNS)"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF126B80"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>
         """
