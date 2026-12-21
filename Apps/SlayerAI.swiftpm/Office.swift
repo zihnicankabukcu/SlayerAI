@@ -252,7 +252,7 @@ enum Office {
 
         var out: [String] = []
         for sheet in sheets {
-            guard let d = zip.data(for: sheet.path) else { continue }
+            guard let d = zip.data(for: sheet.path) else { out.append("## \(sheet.name) [Sayfa çıkarılamadı: ZIP okuma veya açılmış öğe boyutu sınırı.]"); continue }
             let p = SheetParser(shared: shared)
             let parser = XMLParser(data: d)
             parser.delegate = p

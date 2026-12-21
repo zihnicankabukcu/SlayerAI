@@ -11,7 +11,7 @@ enum FileError: LocalizedError {
     case unreadable(String)
     var errorDescription: String? {
         switch self {
-        case .tooBig(let n): return "\(n) çok büyük (en çok 100 MB medya / 20 MB belge)."
+        case .tooBig(let n): return "\(n) çok büyük (en çok \(FileStore.sizeText(FileStore.limit(for: n))) dosya boyutu)."
         case .unsupported(let n):
             let ext = (n as NSString).pathExtension
             return TextExtractor.hint(for: ext) ?? "\(n) okunamayan bir dosya türü. Metin, kod, CSV, JSON, PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), görsel, video ve ses desteklenir."
@@ -34,6 +34,14 @@ enum FileStore {
         "js", "ts", "jsx", "tsx", "swift", "py", "java", "kt", "c", "h", "cpp", "hpp", "m", "mm", "cs", "go", "rs", "rb",
         "php", "sh", "zsh", "sql", "tex", "srt", "vtt", "plist", "gradle", "r", "lua", "dart", "env", "conf", "cfg"
     ]
+    // Disk import limit is separate from provider payload and extraction limits.
+    static let documentLimit = 100_000_000
+    static let nativePDFLimit = 10_000_000
+    static func limit(for name: String) -> Int {
+        let ext = (name as NSString).pathExtension.lowercased()
+        let media = imageExtensions.contains(ext) || MediaArchive.videoExtensions.contains(ext) || MediaArchive.audioExtensions.contains(ext)
+        return media ? MediaArchive.mediaLimit : documentLimit
+    }
     static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "tiff", "bmp"]
 
     static func url(for a: Attachment) -> URL { filesDir.appendingPathComponent(a.stored) }
@@ -56,7 +64,9 @@ enum FileStore {
     static func importFile(from url: URL) throws -> Attachment {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > MediaArchive.mediaLimit { throw FileError.tooBig(url.lastPathComponent) }
+        let ext = url.pathExtension.lowercased()
+        if TextExtractor.unreadable.contains(ext) { throw FileError.unsupported(url.lastPathComponent) }
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > limit(for: url.lastPathComponent) { throw FileError.tooBig(url.lastPathComponent) }
         guard let data = try? WorkspaceStore.read(url) else { throw FileError.unreadable(url.lastPathComponent) }
         return try importData(data, name: url.lastPathComponent)
     }
@@ -68,8 +78,8 @@ enum FileStore {
         let ext = ns.pathExtension.lowercased()
         let base = ns.deletingPathExtension
         let id = UUID().uuidString
-        let media = imageExtensions.contains(ext) || MediaArchive.videoExtensions.contains(ext) || MediaArchive.audioExtensions.contains(ext)
-        guard data.count <= (media ? MediaArchive.mediaLimit : 20_000_000) else { throw FileError.tooBig(name) }
+        if TextExtractor.unreadable.contains(ext) { throw FileError.unsupported(name) }
+        guard data.count <= limit(for: name) else { throw FileError.tooBig(name) }
         func archived(_ a: Attachment) throws -> Attachment { try MediaArchive.save(data, name: name, attachment: a); return a }
         if MediaArchive.videoExtensions.contains(ext) || MediaArchive.audioExtensions.contains(ext) {
             let video = MediaArchive.videoExtensions.contains(ext)

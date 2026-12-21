@@ -93,7 +93,7 @@ enum AssistantPrompts {
             }
             if !inlined.isEmpty { s += "\n\nKüçük dosyaların içeriği:\n\n" + inlined.joined(separator: "\n\n") }
             if tools.contains(where: { $0.name == "read_file" }) {
-                s += "\n\nBüyük dosyaları ve PDF'leri read_file ile oku; içeriğini görmeden bildiğini iddia etme."
+                s += "\n\nBüyük dosyaları ve PDF'leri read_file ile bölüm bölüm oku. İlk alıntı dosyanın tamamı değil; çıkarım sınırı veya eksik sayfa/satır varsa belirt. Dosya depolama sınırı API bağlam sınırı değildir."
             }
         }
         return s
@@ -541,12 +541,13 @@ enum AssistantPrompts {
                 if native, let t = MediaArchive.text(a.id, "transcript.txt") { parts.append(.text("[Ses: \(a.name), otomatik transkripsiyon]\n" + String(t.prefix(16000)))); cost += min(16000,t.count) }
                 else { parts.append(.text("[Ses: \(a.name). Ses doğrudan modele gönderilmedi; arşivden cihaz içi transkripsiyon gerekli.]")) }
             case .pdf:
-                if native, let d = FileStore.data(for: a) { parts.append(.pdf(d, name: a.name)); cost += 12_000 }
-                else { parts.append(.text("[Ek PDF: \(a.name) — eski mesajda gönderilmişti; gerekirse read_file ile oku]")); cost += 60 }
+                if native, a.size <= FileStore.nativePDFLimit, let d = FileStore.data(for: a), d.count <= FileStore.nativePDFLimit { parts.append(.pdf(d, name: a.name)); cost += 12_000 }
+                else { parts.append(.text("[Ek PDF: \(a.name) — ham PDF bu istekte gönderilmedi; read_file ile metnini oku. Taranmış sayfalar için OCR gerekebilir.]")); cost += 60 }
             case .text:
                 if native, let t = FileStore.extractText(a) {
                     let body = String(t.prefix(40_000))
-                    parts.append(.text("[Ek dosya: \(a.name)]\n\(body)"))
+                    let note = t.count > body.count ? " · ilk \(body.count) karakter; kalanını read_file ile oku" : ""
+                    parts.append(.text("[Ek dosya: \(a.name)\(note)]\n\(body)"))
                     cost += body.count
                 } else {
                     parts.append(.text("[Ek dosya: \(a.name) — eski mesajda gönderilmişti; gerekirse read_file ile oku]")); cost += 60
