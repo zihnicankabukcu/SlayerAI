@@ -96,6 +96,7 @@ enum AssistantPrompts {
                 s += "\n\nBüyük dosyaları ve PDF'leri read_file ile bölüm bölüm oku. İlk alıntı dosyanın tamamı değil; çıkarım sınırı veya eksik sayfa/satır varsa belirt. Dosya depolama sınırı API bağlam sınırı değildir."
             }
         }
+        s += "\n\n" + DynamicInterfaceProtocol.instructions
         return s
     }
 
@@ -145,6 +146,56 @@ enum AssistantPrompts {
         }
         guard library.conversation(id)?.messages.last?.text == query else { status = library.loadError; return }
         start()
+    }
+
+    // The source must still be the newest assistant message. Persist draft and user
+    // submission together before starting the regular, approval-aware AI loop.
+    private func interfacePanel(messageID: UUID, panelID: String) -> DynamicInterface? {
+        guard let last = library.conversation(id)?.messages.last,
+              last.id == messageID, last.role == "AI", !last.text.hasSuffix(" [durduruldu]") else { return nil }
+        for segment in InterfaceMessageParser.parse(last.text) {
+            if case .panel(let panel) = segment, panel.id == panelID { return panel }
+        }
+        return nil
+    }
+
+    func saveInterfaceDraft(messageID: UUID, panelID: String, draft: InterfaceDraft) {
+        guard !busy, let panel = interfacePanel(messageID: messageID, panelID: panelID), panel.hasInputs else { return }
+        let normalized = panel.normalized(draft)
+        guard library.conversation(id)?.messages.last?.interfaceDrafts?[panelID] != normalized else { return }
+        library.update(id) { c in
+            guard let i = c.messages.indices.last, c.messages[i].id == messageID else { return }
+            var drafts = c.messages[i].interfaceDrafts ?? [:]
+            drafts[panelID] = normalized
+            c.messages[i].interfaceDrafts = drafts
+        }
+        if library.conversation(id)?.messages.last?.interfaceDrafts?[panelID] != normalized {
+            status = library.loadError.isEmpty ? "Arayüz taslağı kaydedilemedi." : library.loadError
+        }
+    }
+
+    @discardableResult
+    func submitInterface(messageID: UUID, panelID: String, actionID: String, draft: InterfaceDraft) -> Bool {
+        guard !busy, let panel = interfacePanel(messageID: messageID, panelID: panelID) else { return false }
+        guard WorkspaceStore.shared.error == nil else { status = "iCloud çalışma alanı bağlı değil."; return false }
+        guard ai.isReady else { status = ai.readinessHint; return false }
+        let normalized = panel.normalized(draft)
+        guard let payload = panel.submission(normalized, source: messageID, actionID: actionID) else { return false }
+        let userMessage = ChatMessage(role: "USER", text: payload)
+        library.update(id) { c in
+            guard let i = c.messages.indices.last, c.messages[i].id == messageID else { return }
+            var drafts = c.messages[i].interfaceDrafts ?? [:]
+            drafts[panelID] = normalized
+            c.messages[i].interfaceDrafts = drafts
+            c.messages.append(userMessage)
+            c.updatedAt = Date()
+        }
+        guard library.conversation(id)?.messages.last?.id == userMessage.id else {
+            status = library.loadError.isEmpty ? "Arayüz gönderimi kaydedilemedi." : library.loadError
+            return false
+        }
+        start()
+        return true
     }
 
     /// Kullanıcı mesajını değiştirir, ondan sonraki her şeyi siler ve yanıtı yeniden üretir.
@@ -573,3 +624,4 @@ enum AssistantPrompts {
         return (AIMessage(role: .user, parts: parts), cost)
     }
 }
+
