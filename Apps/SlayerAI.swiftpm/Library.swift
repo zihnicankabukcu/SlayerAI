@@ -183,9 +183,7 @@ enum FileStore {
     }
 
     private var dir: URL {
-        let url = FileStore.root.appendingPathComponent("conversations", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
+        FileStore.root.appendingPathComponent("conversations", isDirectory: true)
     }
     private var projectsFile: URL { FileStore.root.appendingPathComponent("projects.json") }
     private var legacyFile: URL { FileStore.root.appendingPathComponent("local-chat.json") }
@@ -196,23 +194,41 @@ enum FileStore {
         guard !loaded else { return }
         loaded = true
         guard WorkspaceStore.shared.error == nil else { loadError = WorkspaceStore.shared.error ?? "Çalışma alanı bağlı değil."; return }
-        projects = []; conversations = []; chatBytes = [:]; projectBytes = nil; projectsReadable = true
         let fm = FileManager.default
+        // A failed/temporarily unavailable provider listing must not erase the
+        // last successfully loaded snapshot or make existing chats disappear.
+        guard WorkspacePathGuard.existingChild("conversations", in: FileStore.root) != nil,
+              let names = try? fm.contentsOfDirectory(atPath: dir.path) else {
+            loadError = "Sohbet klasörü okunamadı. iCloud erişimini kontrol et ve yeniden oku."
+            return
+        }
+        let oldProjects = projects
+        let oldChats = Dictionary(conversations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let oldBytes = chatBytes
+        projects = []; conversations = []; chatBytes = [:]; projectBytes = nil; projectsReadable = true
         var problems: [String] = []
 
         if fm.fileExists(atPath: projectsFile.path) {
             do { let bytes = try WorkspaceStore.read(projectsFile); projects = try JSONDecoder().decode([Project].self, from: bytes); projectBytes = bytes }
-            catch { projectsReadable = false; problems.append("Proje listesi okunamadı; üzerine yazılmayacak.") }
+            catch { projects = oldProjects; projectsReadable = false; problems.append("Proje listesi okunamadı; üzerine yazılmayacak.") }
         }
 
-        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { loadError = "Sohbet klasörü okunamadı."; return }
         var skipped = 0
         for name in names where name.hasSuffix(".json") {
             do {
                 let bytes = try WorkspaceStore.read(dir.appendingPathComponent(name))
                 let c = try JSONDecoder().decode(Conversation.self, from: bytes)
                 conversations.append(c); chatBytes[c.id] = bytes
-            } catch { skipped += 1 }
+            } catch {
+                skipped += 1
+                // An iCloud placeholder may be temporarily unreadable. Keep
+                // the old snapshot for this specific file, with the old CAS
+                // bytes so a newer cloud version cannot be overwritten.
+                if let id = UUID(uuidString: String(name.dropLast(5))),
+                   let old = oldChats[id], let bytes = oldBytes[id] {
+                    conversations.append(old); chatBytes[id] = bytes
+                }
+            }
         }
         if skipped > 0 { problems.append("\(skipped) sohbet dosyası okunamadı; silinmedi ve üzerine yazılmayacak.") }
 
@@ -277,10 +293,23 @@ enum FileStore {
     // MARK: Sohbetler
 
     @discardableResult
-    func newConversation(in projectID: UUID?) -> UUID {
+    func newConversation(in projectID: UUID?) -> UUID? {
+        guard WorkspaceStore.shared.error == nil else {
+            loadError = "Sohbet oluşturulamadı: " + (WorkspaceStore.shared.error ?? "Çalışma alanı bağlı değil.")
+            return nil
+        }
+        guard WorkspacePathGuard.existingChild("conversations", in: FileStore.root) != nil else {
+            loadError = "Sohbet oluşturulamadı: sohbet klasörü erişilemiyor."
+            return nil
+        }
+        if let projectID, project(projectID) == nil {
+            loadError = "Sohbet oluşturulamadı: proje bulunamadı."
+            return nil
+        }
         var c = Conversation()
         c.projectID = projectID
-        if save(c) { conversations.append(c) }
+        guard save(c) else { return nil }
+        conversations.append(c)
         return c.id
     }
 
