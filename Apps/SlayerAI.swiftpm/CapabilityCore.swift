@@ -8,6 +8,7 @@ enum CapabilityCore {
             ("Bilim, istatistik ve gerçek RNG", ["scientific_calculate","calculate_integer","analyze_numbers","random_integer","analyze_table"]),
             ("Belgeler, grafikler ve metin", ["create_artifact","revise_artifact","create_chart","text_inspect"]),
             ("Uzun sohbet ve bellek", ["chat_search_current","chat_read_message","memory_search","memory_write","memory_related","memory_conflicts"]),
+            ("OpenAI görsel üretim ve düzenleme", ["create_image"]),
             ("Medya", ["media_search","media_read"]),
             ("Ajan ve planlama", ["expert_consult","task_plan_start","task_plan_read","audit_current_run","self_check"]),
             ("Otomasyon", ["automation_create","automation_list"]),
@@ -22,7 +23,6 @@ enum CapabilityCore {
             return "\(title) · \(active.isEmpty ? "KAPALI/BAĞLANTI YOK" : active.joined(separator: ", "))"
         }
         return "SLAYER AI · ETKİN YETENEK KAYDI\nModel: \(model)\nBellek: \(memory)\n" + rows.joined(separator: "\n") +
-            "\n\nYerel sohbet ekranları: slayer-ui v1 (seçimler, sıralı işlemler, alanlar, grafik, tablo ve kısıtlı yerel formüller). Yalnız açık gönderim normal kullanıcı mesajına dönüşür; araç onayları geçerlidir.\nEtkin araç, başarılı canlı işlem kanıtı değildir. Onay ve hesap yetkisi ayrıca uygulanır. Apple Sağlık yerel paneldir; sağlayıcıya otomatik aktarılmaz. Native Numbers okuma/yazma, kesintisiz cihaz arka planı, web sayfasında tıklama/oturum açma, görsel/video üretimi, sınırsız üçüncü taraf bağlantısı ve temel modeli yeniden eğitme bu envanterde doğrulanmış değildir.\nTüm etkin araçlar (\(enabled.count)): " + enabled.sorted().joined(separator: ", ")
+            "\n\nYerel sohbet ekranları: slayer-ui v1 (seçimler, sıralı işlemler, alanlar, grafik, tablo ve kısıtlı yerel formüller). Yalnız açık gönderim normal kullanıcı mesajına dönüşür; araç onayları geçerlidir.\nEtkin araç, başarılı canlı işlem kanıtı değildir. Onay ve hesap yetkisi ayrıca uygulanır. Apple Sağlık yerel paneldir; sağlayıcıya otomatik aktarılmaz. Native Numbers okuma/yazma, kesintisiz cihaz arka planı, web sayfasında tıklama/oturum açma, video üretimi, sınırsız üçüncü taraf bağlantısı ve temel modeli yeniden eğitme bu envanterde doğrulanmış değildir.\nTüm etkin araçlar (\(enabled.count)): " + enabled.sorted().joined(separator: ", ")
     }
 }
-

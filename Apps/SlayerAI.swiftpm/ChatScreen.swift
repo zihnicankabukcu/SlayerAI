@@ -22,6 +22,7 @@ private struct ChatBody: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var app: AppState
     @ObservedObject private var ai = AssistantAI.engine
+    @AppStorage("chat.imageTool") private var imageTool = true
     @AppStorage(ToolSettings.webKey) private var webTools = true
     @AppStorage(ToolSettings.filesKey) private var fileTools = true
     @AppStorage(ToolSettings.foldersKey) private var folderTools = true
@@ -300,6 +301,9 @@ private struct ChatBody: View {
 
             HStack(alignment: .bottom, spacing: 10) {
                 Menu {
+                    if imageTool && ai.hasKey(.openai) && prompt.isEmpty {
+                        Button { prompt = "Görsel oluştur: " } label: { Label("Görsel oluştur", systemImage: "photo.badge.plus") }
+                    }
                     Button { importing = true } label: { Label("Dosya", systemImage: "paperclip") }
                     Button { pickingPhotos = true } label: { Label("Fotoğraf veya video", systemImage: "photo") }
                     Button { mediaSheet = true } label: { Label("Medya arşivi", systemImage: "photo.on.rectangle.angled") }
@@ -335,6 +339,7 @@ private struct ChatBody: View {
 
     private var toolsMenu: some View {
         Menu {
+            Toggle(isOn: $imageTool) { Label(ai.hasKey(.openai) ? "Görsel üretimi · onaylı" : "Görsel üretimi · OpenAI anahtarı gerekli", systemImage: "photo.badge.plus") }
             Toggle(isOn: $webTools) { Label("Web araması ve sayfa okuma", systemImage: "globe") }
             Toggle(isOn: $fileTools) { Label("Dosyalar ve proje sohbetleri", systemImage: "doc.text.magnifyingglass") }
             Toggle(isOn: $folderTools) { Label("Klasörler", systemImage: "folder") }
@@ -343,16 +348,16 @@ private struct ChatBody: View {
                 Image(systemName: "wrench.and.screwdriver")
                 Text(toolsLabel).font(.footnote)
             }
-            .foregroundStyle(webTools || fileTools || folderTools ? AssistantTheme.accent : AssistantTheme.dim)
+            .foregroundStyle(webTools || fileTools || folderTools || (imageTool && ai.hasKey(.openai)) ? AssistantTheme.accent : AssistantTheme.dim)
         }
         .disabled(runner.busy)
     }
 
     private var toolsLabel: String {
-        let n = [webTools, fileTools, folderTools].filter { $0 }.count
+        let n = [webTools, fileTools, folderTools, imageTool && ai.hasKey(.openai)].filter { $0 }.count
         switch n {
         case 0: return "Araç yok"
-        case 1: return webTools ? "Web" : (fileTools ? "Dosyalar" : "Klasörler")
+        case 1: return webTools ? "Web" : (fileTools ? "Dosyalar" : (folderTools ? "Klasörler" : "Görsel"))
         default: return "Araçlar"
         }
     }
@@ -429,7 +434,15 @@ private struct MessageRow: View {
                         Label(message.model ?? "SLAYER AI", systemImage: "waveform.path").font(.caption.weight(.semibold)).foregroundStyle(AssistantTheme.accent)
                     }
                     if let tools = message.tools, !tools.isEmpty { ToolChips(tools: tools) }
-                    if let files = message.attachments, !files.isEmpty { AttachmentStrip(files: files) }
+                    if let files = message.attachments, !files.isEmpty {
+                        if isUser { AttachmentStrip(files: files) }
+                        else {
+                            ForEach(files) { file in
+                                if file.kind == .image { ChatPicture(file: file) }
+                                else { FileRow(attachment: file) }
+                            }
+                        }
+                    }
                     if !message.text.isEmpty {
                         if isUser {
                             if let summary = InterfaceSubmissionSummary.parse(message.text) {
@@ -656,3 +669,45 @@ struct ChatFilesSheet: View {
     }
 }
 
+
+private struct ChatPicture: View {
+    let file: Attachment
+    @State private var preview: UIImage?
+    @State private var full = false
+    @State private var details = false
+    @State private var zoom: CGFloat = 1
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let preview {
+                Button { full = true } label: {
+                    Image(uiImage: preview).resizable().scaledToFit()
+                        .frame(maxWidth: 560, maxHeight: 520)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                }.buttonStyle(.plain).accessibilityLabel("Görseli büyüt")
+            }
+            Button { details = true } label: {
+                Label("Orijinali aç ve paylaş", systemImage: "square.and.arrow.up").font(.subheadline)
+            }
+        }
+        .task(id: file.id) { preview = FileStore.thumbnail(for: file) }
+        .sheet(isPresented: $details) { ArtifactDetail(file: file, onSave: nil) }
+        .fullScreenCover(isPresented: $full, onDismiss: { zoom = 1 }) {
+            ZStack(alignment: .topTrailing) {
+                Color.black.ignoresSafeArea()
+                if let preview {
+                    GeometryReader { geo in
+                        ScrollView([.horizontal, .vertical]) {
+                            Image(uiImage: preview).resizable().scaledToFit()
+                                .frame(width: geo.size.width * zoom, height: geo.size.height * zoom)
+                                .onTapGesture(count: 2) { zoom = zoom == 1 ? 2 : 1 }
+                        }
+                    }
+                }
+                Button { full = false } label: {
+                    Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundStyle(.white, .gray).padding()
+                }.accessibilityLabel("Kapat")
+            }
+        }
+    }
+}

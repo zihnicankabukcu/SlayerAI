@@ -290,3 +290,70 @@ public enum AITextTools {
         return s.replacingOccurrences(of: "</think>", with: "")
     }
 }
+
+extension AIEngine {
+    public static let pictureModel = "gpt-image-2"
+
+    public func picture(prompt: String, quality: String, size: String, jpegInputs: [Data]) async throws -> Data {
+        let key = AIKeychain.load(.openai)
+        guard !key.isEmpty else { throw PictureFailure("Bu cihazda OpenAI anahtarını ayarla.") }
+        return try await Self.requestPicture(key: key, prompt: prompt, quality: quality, size: size, jpegInputs: jpegInputs)
+    }
+
+    private struct PictureFailure: LocalizedError {
+        let detail: String
+        init(_ detail: String) { self.detail = detail }
+        var errorDescription: String? { detail }
+    }
+
+    nonisolated private static func requestPicture(key: String, prompt: String, quality: String, size: String, jpegInputs: [Data]) async throws -> Data {
+        let endpoint = jpegInputs.isEmpty ? "generations" : "edits"
+        var request = URLRequest(url: URL(string: "https://api.openai.com/v1/images/" + endpoint)!, timeoutInterval: 420)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        let fields = ["model": "gpt-image-2", "prompt": prompt, "quality": quality, "size": size, "output_format": "png"]
+        if jpegInputs.isEmpty {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: fields)
+        } else {
+            let boundary = UUID().uuidString
+            request.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
+            var body = Data()
+            func add(_ s: String) { body.append(Data(s.utf8)) }
+            for (name, value) in fields {
+                add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
+            }
+            for (i, bytes) in jpegInputs.enumerated() {
+                add("--\(boundary)\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"ref\(i).jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
+                body.append(bytes)
+                add("\r\n")
+            }
+            add("--\(boundary)--\r\n")
+            request.httpBody = body
+        }
+        try Task.checkCancellation()
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard code == 200 else {
+            let reason = (json?["error"] as? [String: Any])?["code"] as? String ?? ""
+            let message: String
+            switch reason {
+            case "insufficient_quota", "billing_hard_limit_reached": message = "API kredisi veya harcama sınırı doldu."
+            case "moderation_blocked", "content_policy_violation": message = "Görsel isteği içerik kontrolünde reddedildi."
+            default:
+                switch code {
+                case 401, 403: message = "OpenAI anahtarını ve görsel modeli erişimini kontrol et."
+                case 429: message = "İstek veya kota sınırı. API kullanımını kontrol et."
+                default: message = "Görsel alınamadı."
+                }
+            }
+            throw PictureFailure("OpenAI HTTP \(code) · " + message)
+        }
+        guard let rows = json?["data"] as? [[String: Any]], let value = rows.first?["b64_json"] as? String,
+              let png = Data(base64Encoded: value), png.starts(with: [137,80,78,71,13,10,26,10]) else {
+            throw PictureFailure("PNG yanıtı doğrulanamadı. Ücret oluşmuş olabilir.")
+        }
+        return png
+    }
+}
