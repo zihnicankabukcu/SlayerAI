@@ -7,6 +7,7 @@ public struct AIEngineSettings: Codable, Equatable, Sendable {
     public var models: [String: String] = [:]          // sağlayıcı → ana model
     public var utilityModels: [String: String] = [:]   // sağlayıcı → yardımcı model ("" = ana modelle aynı)
     public var catalog: [String: [String]] = [:]       // sağlayıcı → son çekilen model listesi
+    public var enabledGatewayTools: Set<String> = []
     public var effort = "medium" // legacy Claude preference
     public var modelEfforts: [String: String] = [:]
 
@@ -17,6 +18,7 @@ public struct AIEngineSettings: Codable, Equatable, Sendable {
         models = (try? c.decode([String: String].self, forKey: .models)) ?? [:]
         utilityModels = (try? c.decode([String: String].self, forKey: .utilityModels)) ?? [:]
         catalog = (try? c.decode([String: [String]].self, forKey: .catalog)) ?? [:]
+        enabledGatewayTools = (try? c.decode(Set<String>.self, forKey: .enabledGatewayTools)) ?? []
         effort = (try? c.decode(String.self, forKey: .effort)) ?? "medium"
         modelEfforts = (try? c.decode([String: String].self, forKey: .modelEfforts)) ?? [:]
     }
@@ -75,6 +77,15 @@ public struct AIUsage: Codable, Equatable, Sendable {
     }
 
     private func effortKey(_ p: AIProvider, _ m: String) -> String { p.rawValue + ":" + m }
+    public var toolsEnabled: Bool {
+        get { !provider.isGateway || settings.enabledGatewayTools.contains(effortKey(provider, model)) }
+        set {
+            guard provider.isGateway, !model.isEmpty else { return }
+            let key = effortKey(provider, model)
+            if newValue { settings.enabledGatewayTools.insert(key) }
+            else { settings.enabledGatewayTools.remove(key) }
+        }
+    }
     public var reasoningLevels: [String] { AIReasoningPolicy.levels(provider: provider.rawValue, model: model) }
     public var reasoningSelection: String {
         AIReasoningPolicy.selection(provider: provider.rawValue, model: model,
@@ -147,6 +158,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
         defer { loadingModels = false }
         do {
             let list = try await AIModelCatalog.fetch(p, key: key)
+            guard AIKeychain.load(p) == key else { return }
             settings.catalog[p.rawValue] = list
             // Henüz model seçilmediyse mantıklı bir varsayılan seç.
             let current = settings.models[p.rawValue] ?? ""
@@ -206,6 +218,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
         let chosen = model
         let effort = requestEffort(p, chosen)
         let limit = exactOutputLimit ? max(1, maxTokens) : max(maxTokens * 4, 8000)
+        let allowedTools = toolsEnabled ? tools : []
         let steps = max(1, maxSteps)
         var convo = messages
         var combined = ""
@@ -216,7 +229,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
                 let finalStep = step == steps - 1
                 let options = AIClient.Options(model: chosen, maxTokens: limit,
                                                effort: effort,
-                                               tools: tools, noTools: finalStep)
+                                               tools: allowedTools, noTools: finalStep)
                 let base = combined
                 let r = try await client.stream(system: system, messages: convo, options: options,
                                                 onText: { partial in
@@ -230,6 +243,9 @@ public struct AIUsage: Codable, Equatable, Sendable {
                 let calls = finalStep ? [] : r.toolCalls
                 if !text.isEmpty { combined = combined.isEmpty ? text : combined + "\n\n" + text }
                 if calls.isEmpty { break }
+                guard calls.allSatisfy({ call in allowedTools.contains { $0.name == call.name } }) else {
+                    throw AIError.message("Model etkin olmayan bir araç istedi.")
+                }
 
                 var parts: [AIPart] = r.thinkingBlocks.map { .thinking(json: $0) }
                 if !text.isEmpty { parts.append(.text(text)) }

@@ -6,15 +6,21 @@ on:
       - 'Apps/SlayerAI.swiftpm/**'
       - 'Services/PythonRunner/**'
       - 'Tests/**'
+      - 'SlayerKit/Sources/SlayerKit/AI*.swift'
       - '.github/workflows/slayer-preflight.yml'
 permissions:
   contents: read
 jobs:
   application:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
+      - name: Validate API gateway requests and catalogs
+        run: |
+          kit=SlayerKit/Sources/SlayerKit
+          swiftc -parse-as-library -swift-version 5 "$kit"/{AIClient,AIProvider,AIModelCatalog,AIReasoningPolicy}.swift Tests/GatewayFixtures.swift -o "$RUNNER_TEMP/gateway"
+          "$RUNNER_TEMP/gateway"
       - name: Verify expert budget and research records
         run: |
           app=Apps/SlayerAI.swiftpm

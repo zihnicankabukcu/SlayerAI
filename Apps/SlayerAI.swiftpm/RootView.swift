@@ -377,7 +377,10 @@ struct ModelMenu: View {
                                 Text(ai.hasKey(p) ? p.title : "\(p.title) · anahtar yok").tag(p)
                             }
                         }
-                        if !ai.hasKey(ai.provider) {
+                        if ai.provider.isGateway {
+                            Text("Sohbet ve etkin bağlam seçilen sağlayıcıya gider. Ücretler modele göre değişir.").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if !ai.isReady {
                             Text(ai.readinessHint).font(.footnote).foregroundStyle(.orange)
                         }
                     }

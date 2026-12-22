@@ -117,7 +117,7 @@ struct AIClient {
         while true {
             attempt += 1
             let request = try makeRequest(system: system, messages: messages, options: options, flags: flags)
-            let (b, response) = try await URLSession.shared.bytes(for: request)
+            let (b, response) = try await URLSession.shared.bytes(for: request, delegate: provider.isGateway ? GatewayRedirectPolicy.shared : nil)
             guard let http = response as? HTTPURLResponse else { throw AIError.message("Sunucudan geçersiz yanıt.") }
             if (200..<300).contains(http.statusCode) { bytes = b; break }
             var body = ""
@@ -141,6 +141,7 @@ struct AIClient {
             onText(result.text)
             if shouldStop(result.text) { break }
         }
+        if provider.isGateway && result.error != nil { throw AIError.message("\(provider.title) yanıt akışında hata bildirdi.") }
         if let e = result.error, result.text.isEmpty, result.toolCalls.isEmpty { throw AIError.message("\(provider.title) hatası: " + e) }
         if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && result.stopReason == "max_tokens" && result.toolCalls.isEmpty {
             throw AIError.message("Model cevap yazmadan önce düşünme bütçesini bitirdi. Düşünme eforunu düşür ya da tekrar dene.")
@@ -343,13 +344,13 @@ struct AIClient {
             switch provider {
             case .anthropic:
                 return ["name": t.name, "description": t.description, "input_schema": schema]
-            case .openai, .gemini:
+            case .openai, .gemini, .oneAI, .inferway, .malibu:
                 return ["type": "function", "function": ["name": t.name, "description": t.description, "parameters": schema] as [String: Any]]
             }
         }
     }
 
-    private func makeRequest(system: String, messages: [AIMessage], options: Options, flags: RequestFlags) throws -> URLRequest {
+    func makeRequest(system: String, messages: [AIMessage], options: Options, flags: RequestFlags) throws -> URLRequest {
         var req = URLRequest(url: provider.chatURL, timeoutInterval: 240)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -368,7 +369,7 @@ struct AIClient {
                 body["tools"] = toolObjects(options.tools)
                 if options.noTools { body["tool_choice"] = ["type": "none"] }
             }
-        case .openai, .gemini:
+        case .openai, .gemini, .oneAI, .inferway, .malibu:
             req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             body[flags.completionTokensKey] = options.maxTokens
             let provider = self.provider
@@ -559,6 +560,10 @@ struct AIClient {
         case 429: hint = "Hız ya da kota sınırı; biraz bekle ya da bakiyeyi kontrol et."
         case 500...599: hint = "\(provider.company) sunucusu şu an yanıt veremiyor; tekrar dene."
         default: hint = "\(provider.title) hatası (\(status))."
+        }
+        if provider.isGateway {
+            if status == 400 || status == 422 { return "\(provider.title) isteği kabul etmedi. Model kimliğini, ekleri ve araç desteğini kontrol et." }
+            return hint
         }
         return hint + " " + String(detail.prefix(260))
     }

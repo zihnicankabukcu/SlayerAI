@@ -24,12 +24,12 @@ permissions:
 jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        app: ["SlayerAI", "SlayerOrigins"]
+        app: ${{ inputs.app == 'SlayerAI' && fromJSON('["SlayerAI"]') || inputs.app == 'SlayerOrigins' && fromJSON('["SlayerOrigins"]') || fromJSON('["SlayerAI","SlayerOrigins"]') }}
 
     steps:
       - name: Checkout

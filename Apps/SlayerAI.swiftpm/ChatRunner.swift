@@ -161,6 +161,7 @@ enum AssistantPrompts {
     private func configuredTools(_ conv: Conversation, project: Project?) -> ([AITool], [String]) {
         let files = Self.scopedFiles(project: project, conversation: conv)
         let folderNames = FolderStore.shared.folders.map(\.name)
+        guard ai.toolsEnabled else { return ([], []) }
         var tools = AssistantTools.definitions(settings: ToolSettings.current,
                                                hasFiles: !files.isEmpty,
                                                inProject: project != nil && library.chats(in: project?.id).count > 1,
