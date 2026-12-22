@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 jobs:
   fixtures:
-    runs-on: macos-26
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
       - name: Build and generate native Office documents
