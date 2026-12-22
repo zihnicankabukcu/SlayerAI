@@ -86,7 +86,7 @@ enum ResearchTools {
                    URLQueryItem(name: "resultType", value: "core"), URLQueryItem(name: "pageSize", value: String(limit))]
             guard let url = c.url else { throw SearchFailure(message: "Sorgu adresi oluşturulamadı.") }
             var request = URLRequest(url: url, timeoutInterval: 20)
-            request.setValue("SlayerAI/6.0 scholarly-search", forHTTPHeaderField: "User-Agent")
+            request.setValue("SlayerAI/7.0 scholarly-search", forHTTPHeaderField: "User-Agent")
             let cfg = URLSessionConfiguration.ephemeral
             cfg.timeoutIntervalForResource = 30
             let session = URLSession(configuration: cfg, delegate: ResearchNoRedirect(), delegateQueue: nil)
@@ -107,6 +107,31 @@ enum ResearchTools {
             return SearchResult(source: source, error: error.localizedDescription, papers: [])
         }
     }
+    static func uniquePapers(_ groups: [SearchResult]) -> [SearchResult] {
+        var output = groups
+        var seen: [String: (Int, Int)] = [:]
+        for i in groups.indices {
+            output[i].papers = []
+            for paper in groups[i].papers {
+                let key = paper.doi?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if let key, doiURL(key) != nil {
+                    if let (g, p) = seen[key] {
+                        var prior = output[g].papers[p]
+                        if prior.abstract == nil { prior.abstract = paper.abstract }
+                        if prior.authors == nil { prior.authors = paper.authors }
+                        if prior.year == nil { prior.year = paper.year }
+                        if !prior.source.contains(paper.source) { prior.source += " + " + paper.source }
+                        output[g].papers[p] = prior
+                        continue
+                    }
+                    seen[key] = (i, output[i].papers.count)
+                }
+                output[i].papers.append(paper)
+            }
+        }
+        return output
+    }
+
     static func run(_ args: [String: Any]) async -> String {
         guard let q = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !q.isEmpty, q.count <= 300 else { return "HATA: 1–300 karakterlik genel akademik sorgu gerekli." }
@@ -115,7 +140,7 @@ enum ResearchTools {
         async let a = search("Crossref", query: q, limit: limit)
         async let b = search("Europe PMC", query: q, limit: limit)
         let (crossrefResult, europeResult) = await (a, b)
-        let results = [crossrefResult, europeResult]
+        let results = uniquePapers([crossrefResult, europeResult])
         if Task.isCancelled { return "HATA: İptal edildi." }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

@@ -87,7 +87,7 @@ enum GitHubTools {
         AITool(name: "github_testflight_prepare", description: "TestFlight öncesi main dalının güncel commit SHA'sını al ve workflow durumunu kontrol et. Yayın başlatmaz.", schema: #"{"type":"object","properties":{}}"#),
         AITool(name: "github_testflight_dispatch", description: "Kullanıcı açıkça TestFlight'a göndermek istediğinde, önce prepare ile main SHA al, sonra seçilen uygulamayı derle ve yükle. Ayrı onay zorunlu. Sonuç istek kimliği, yükleme tamamlandı demek değil.", schema: #"{"type":"object","properties":{"app":{"type":"string","enum":["SlayerAI","SlayerOrigins","both"]},"sha":{"type":"string"}},"required":["app","sha"]}"#),
         AITool(name: "github_testflight_status", description: "TestFlight gönderim isteği kimliğiyle kesin workflow çalıştırması ve seçili uygulama yükleme adımını kontrol et. Boş id son cihaz isteğini kullanır.", schema: #"{"type":"object","properties":{"request_id":{"type":"string"}}}"#),
-        AITool(name: "github_ci", description: "GitHub Actions son çalıştırmalarını ve sonuçlarını kontrol et.", schema: #"{"type":"object","properties":{"branch":{"type":"string"}}}"#)
+        AITool(name: "github_ci", description: "GitHub Actions çalışmalarını kontrol et. Birleştirme öncesi PR head SHA değerini sha ile geçir. run_id ile tek çalışmanın adımlarını denetle.", schema: #"{"type":"object","properties":{"branch":{"type":"string"},"sha":{"type":"string"},"run_id":{"type":"integer"}}}"#)
     ]
     static let writes: Set<String> = ["github_create_branch", "github_write", "github_open_pr", "github_merge_pr", "github_testflight_dispatch"]
     private static func branchOK(_ b: String) -> Bool {
@@ -250,11 +250,38 @@ enum GitHubTools {
                 }
                 return "İstek: \(id) · Run #\(run["run_number"] ?? "?") · \(run["status"] ?? "?") / \(run["conclusion"] ?? "?")\nSHA: \(actual ?? "?")\n" + lines.joined(separator:"\n") + "\n" + (verified ? "Yükleme adımı doğrulandı; Apple işleme süreci ayrı." : "Yükleme henüz doğrulanmadı veya başarısız.") + "\n\(run["html_url"] ?? "")"
             case "github_ci":
+                let sha = a["sha"] as? String ?? ""
+                guard (a["sha"] == nil || shaOK(sha)) else { return "HATA: Tam 40 karakterli SHA gerekli." }
+                if a["run_id"] != nil {
+                    guard let id = a["run_id"] as? Int, id > 0 else { return "HATA: Geçersiz çalışma numarası." }
+                    let route = root + "/actions/runs/" + String(id)
+                    guard let run = try await request(token, route) as? [String: Any],
+                          let actual = run["head_sha"] as? String, shaOK(actual),
+                          sha.isEmpty || actual == sha,
+                          branch.isEmpty || run["head_branch"] as? String == branch,
+                          let attempt = run["run_attempt"] as? Int, attempt > 0 else {
+                        return "HATA: Çalışma, dal veya SHA eşleşmedi."
+                    }
+                    let path = route + "/attempts/" + String(attempt) + "/jobs"
+                    let page = try await request(token, path, query: [URLQueryItem(name: "per_page", value: "100")]) as? [String: Any]
+                    guard let jobs = page?["jobs"] as? [[String: Any]], !jobs.isEmpty,
+                          jobs.count == (page?["total_count"] as? Int) else { return "HATA: Tüm işler henüz alınamadı." }
+                    var lines = ["SHA \(actual) · deneme \(attempt) · \(run["status"] ?? "?") / \(run["conclusion"] ?? "?")"]
+                    for job in jobs {
+                        lines.append("\(job["name"] ?? "?") · \(job["status"] ?? "?") / \(job["conclusion"] ?? "?")")
+                        for step in job["steps"] as? [[String: Any]] ?? [] where step["conclusion"] as? String != "success" {
+                            lines.append("  \(step["name"] ?? "?") · \(step["status"] ?? "?") / \(step["conclusion"] ?? "?")")
+                        }
+                    }
+                    return String(lines.joined(separator: "\n").prefix(16000))
+                }
                 var items = [URLQueryItem(name: "per_page", value: "20")]
+                if !sha.isEmpty { items.append(URLQueryItem(name: "head_sha", value: sha)) }
                 if !branch.isEmpty { items.append(URLQueryItem(name: "branch", value: branch)) }
                 let result = try await request(token, root + "/actions/runs", query: items) as? [String: Any]
                 let runs = result?["workflow_runs"] as? [[String: Any]] ?? []
-                return runs.isEmpty ? "Çalıştırma yok." : runs.map { "\($0["name"] ?? "?") · \($0["status"] ?? "?") · \($0["conclusion"] ?? "?") · \($0["html_url"] ?? "?")" }.joined(separator: "\n")
+                let matches = runs.filter { sha.isEmpty || $0["head_sha"] as? String == sha }
+                return matches.isEmpty ? "Eşleşen çalışma yok. Test başarısı doğrulanmadı." : "Son 20 çalışma içinde:\n" + matches.map { "ID \($0["id"] ?? "?") · \($0["head_sha"] ?? "?") · \($0["name"] ?? "?") · \($0["status"] ?? "?") · \($0["conclusion"] ?? "?") · \($0["html_url"] ?? "?")" }.joined(separator: "\n")
             default: return "HATA: Bilinmeyen GitHub aracı."
             }
         } catch let failure as Failure { return "HATA: " + failure.text }

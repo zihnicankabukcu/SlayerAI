@@ -29,12 +29,16 @@ class Queue:
             id TEXT PRIMARY KEY, code TEXT NOT NULL, state TEXT NOT NULL,
             created REAL NOT NULL, updated REAL NOT NULL, output TEXT NOT NULL DEFAULT '',
             exit_code INTEGER)""")
+            if "not_before" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN not_before REAL NOT NULL DEFAULT 0")
             db.execute("UPDATE jobs SET state='interrupted',code='',updated=? WHERE state='running'", (time.time(),))
     def db(self):
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         return db
-    def submit(self, code, job_id):
+    def submit(self, code, job_id, delay=0):
+        if type(delay) is not int or not 0 <= delay <= 604800:
+            raise ValueError("delay out of range")
         if not isinstance(code,str) or not code.strip() or len(code.encode()) > MAX_CODE:
             raise ValueError("code must be 1–32768 UTF-8 bytes")
         if not isinstance(job_id,str) or not ID_RE.fullmatch(job_id):
@@ -47,18 +51,18 @@ class Queue:
             # Bounded storage; don't silently delete job status: owner clears terminal results.
             if db.execute("SELECT count(*) FROM jobs").fetchone()[0] >= MAX_JOBS:
                 raise ValueError("job limit reached; delete completed results")
-            db.execute("INSERT INTO jobs(id,code,state,created,updated) VALUES(?,?,'queued',?,?)", (job_id,code,now,now))
+            db.execute("INSERT INTO jobs(id,code,state,created,updated,not_before) VALUES(?,?,'queued',?,?,?)", (job_id,code,now,now,now+delay if delay else 0))
         return self.get(job_id)
     def get(self, job_id):
         with self.db() as db:
-            row = db.execute("SELECT id,state,created,updated,output,exit_code FROM jobs WHERE id=?", (job_id,)).fetchone()
+            row = db.execute("SELECT id,state,created,updated,not_before,output,exit_code FROM jobs WHERE id=?", (job_id,)).fetchone()
             return dict(row) if row else None
     def list(self):
         with self.db() as db:
-            return [dict(r) for r in db.execute("SELECT id,state,created,updated,exit_code FROM jobs ORDER BY created DESC LIMIT 200")]
+            return [dict(r) for r in db.execute("SELECT id,state,created,updated,not_before,exit_code FROM jobs ORDER BY created DESC LIMIT 200")]
     def claim(self):
         with self.lock, self.db() as db:
-            r = db.execute("SELECT id,code FROM jobs WHERE state='queued' ORDER BY created LIMIT 1").fetchone()
+            r = db.execute("SELECT id,code FROM jobs WHERE state='queued' AND not_before<=? ORDER BY created LIMIT 1",(time.time(),)).fetchone()
             if not r:
                 return None
             db.execute("UPDATE jobs SET state='running',updated=? WHERE id=?", (time.time(),r["id"]))
@@ -174,7 +178,7 @@ def handler(queue, token, ready):
             path=self.path.split("?",1)[0].rstrip("/")
             if path=="/v1/health" and method=="GET":
                 return self.send_json(200,{"ready":ready,"protocol":1,"timeout_seconds":TIMEOUT})
-            if path=="/v1/jobs":
+            if path=="/v1/jobs" or (path=="/v1/scheduled" and method=="POST"):
                 if method=="GET":
                     return self.send_json(200,{"jobs":queue.list()})
                 if method=="POST":
@@ -187,7 +191,15 @@ def handler(queue, token, ready):
                         data=json.loads(self.rfile.read(length))
                         if not isinstance(data,dict):
                             raise ValueError("expected JSON object")
-                        return self.send_json(202,queue.submit(data.get("code"),data.get("request_id")))
+                        delay = 0
+                        if path == "/v1/scheduled":
+                            raw = data.get("delay_seconds")
+                            if not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]{0,5}", raw):
+                                raise ValueError("invalid delay")
+                            delay = int(raw)
+                        elif "delay_seconds" in data:
+                            raise ValueError("use /scheduled")
+                        return self.send_json(202,queue.submit(data.get("code"),data.get("request_id"),delay))
                     except (ValueError,UnicodeError):
                         return self.send_json(400,{"error":"invalid input or queue limit"})
             match=re.fullmatch(r"/v1/jobs/([0-9a-f]{32})(/cancel)?",path)

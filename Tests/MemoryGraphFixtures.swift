@@ -2,6 +2,9 @@ import Foundation
 
 @main struct MemoryGraphFixtures {
     static func main() {
+        let order = MemoryGraphCore.recallOrder(matches: [1,2,3,4,5], profile: [6,7,8,9], assistant: [10])
+        precondition(order == [1,2,3,4,6,7,8,10,5,9])
+        precondition(MemoryGraphCore.recallOrder(matches: [], profile: Array(1...12), assistant: []).count == 6)
         let a = UUID(), b = UUID(), c = UUID(), d = UUID(), e = UUID()
         func r(_ id: UUID, _ time: Double, _ parents: [UUID]?) -> MemoryGraphCore.Revision {
             .init(id: id, date: Date(timeIntervalSince1970: time), predecessors: parents)

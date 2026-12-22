@@ -342,7 +342,7 @@ enum MemoryStore {
         var seen = Set<String>()
         var result = ""
         var count = 0
-        for note in Array(core.prefix(6)) + Array(own.prefix(4)) + relevant {
+        for note in MemoryGraphCore.recallOrder(matches: relevant, profile: core, assistant: own) {
             guard count < 20, seen.insert(note.scopeKey).inserted else { continue }
             let row = line(note)
             guard result.count + row.count <= budget else { continue }

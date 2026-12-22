@@ -16,7 +16,7 @@ let package = Package(
             targets: ["AppModule"],
             bundleIdentifier: "com.zihnicankabukcu.slayerai",
             teamIdentifier: "Q67D2ZZ94B",
-            displayVersion: "6.0",
+            displayVersion: "7.0",
             bundleVersion: "1",
             appIcon: .asset("AppIcon"),
             accentColor: .presetColor(.cyan),

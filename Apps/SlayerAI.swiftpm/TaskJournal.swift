@@ -134,7 +134,7 @@ struct AgentDashboard: View {
             }
             Section("Uzman ajan motoru") {
                 Toggle("Uzman ajanları kullan", isOn: $expertsEnabled)
-                Text("Ayrı model çağrıları · normal 3 / derin 6 danışma. Ek API maliyeti oluşur. Uzmanların araç, bellek yazma veya dış işlem yetkisi yoktur.").font(.footnote).foregroundStyle(.secondary)
+                Text("Ayrı model çağrıları · normal 3 / derin 6 danışma. Derin modda paralel denetim iki çağrı kullanır. Ek API maliyeti oluşur. Uzmanların araç, bellek yazma veya dış işlem yetkisi yoktur.").font(.footnote).foregroundStyle(.secondary)
                 ForEach(ExpertCore.Role.allCases) { role in
                     Label(role.title, systemImage: "person.crop.circle").font(.subheadline)
                 }

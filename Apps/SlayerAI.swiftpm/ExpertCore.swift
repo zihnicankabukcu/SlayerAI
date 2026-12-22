@@ -47,6 +47,12 @@ enum ExpertCore {
         private(set) var used = 0
         private var seen: Set<String> = []
         init(deep: Bool) { limit = deep ? 6 : 3 }
+        mutating func reservePair(_ first: Request, _ second: Request) -> Bool {
+            var proposed = self
+            guard first.role != second.role, proposed.reserve(first), proposed.reserve(second) else { return false }
+            self = proposed
+            return true
+        }
         mutating func reserve(_ request: Request) -> Bool {
             guard used < limit, seen.insert(request.duplicateKey).inserted else { return false }
             used += 1

@@ -63,6 +63,7 @@ enum DocumentEngine {
             else if line.hasPrefix("## ") { style = "Heading1"; text = String(line.dropFirst(3)) }
             else if line.hasPrefix("### ") { style = "Heading2"; text = String(line.dropFirst(4)) }
             else if line.hasPrefix("- ") || line.hasPrefix("* ") { style = "Bullet"; text = "• " + String(line.dropFirst(2)) }
+            if line == "---" { return "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>" }
             let runs = text.components(separatedBy: "\t").map { "<w:t xml:space=\"preserve\">\(escape($0))</w:t>" }.joined(separator: "<w:tab/>")
             return "<w:p><w:pPr><w:pStyle w:val=\"\(style)\"/></w:pPr><w:r>\(runs)</w:r></w:p>"
         }.joined()
@@ -263,7 +264,9 @@ enum DocumentEngine {
             let n = i + 1, path = "xl/worksheets/sheet\(n).xml"
             let cols = widths.enumerated().map { "<col min=\"\($0.offset + 1)\" max=\"\($0.offset + 1)\" width=\"\($0.element)\" customWidth=\"1\"/>" }.joined()
             let drawing = try sheet["chart"].map { try addChart($0, rows: rows, name: name, sheet: n, width: width, entries: &entries, overrides: &overrides) } ?? ""
-            entries[path] = xml + "<worksheet xmlns=\"\(sheetNS)\" xmlns:r=\"\(relNS)\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/><selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><cols>\(cols)</cols><sheetData>\(rowXML)</sheetData>\(drawing)</worksheet>"
+            let filter = sheet["autoFilter"] as? Bool == true && rows.count > 1
+                ? "<autoFilter ref=\"A1:\(column(width - 1))\(rows.count)\"/>" : ""
+            entries[path] = xml + "<worksheet xmlns=\"\(sheetNS)\" xmlns:r=\"\(relNS)\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/><selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><cols>\(cols)</cols><sheetData>\(rowXML)</sheetData>\(filter)\(drawing)</worksheet>"
             sheetTags += "<sheet name=\"\(escape(name))\" sheetId=\"\(n)\" r:id=\"rId\(n)\"/>"
             relationships.append(("rId\(n)","worksheet","worksheets/sheet\(n).xml"))
             overrides.append((path,"spreadsheetml.worksheet+xml"))
