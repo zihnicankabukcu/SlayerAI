@@ -27,6 +27,7 @@ private struct ChatBody: View {
     @AppStorage(ToolSettings.filesKey) private var fileTools = true
     @AppStorage(ToolSettings.foldersKey) private var folderTools = true
 
+    @State private var voiceMode = false
     @State private var prompt = ""
     @State private var pending: [Attachment] = []
     @State private var editing: UUID?
@@ -299,34 +300,51 @@ private struct ChatBody: View {
                 }
             }
 
-            HStack(alignment: .bottom, spacing: 10) {
-                Menu {
-                    if imageTool && ai.hasKey(.openai) && prompt.isEmpty {
-                        Button { prompt = "Görsel oluştur: " } label: { Label("Görsel oluştur", systemImage: "photo.badge.plus") }
+            if voiceMode && editing == nil && pending.isEmpty {
+                VoiceControls(runner: runner, messages: messages, submit: { line in
+                    guard !runner.busy else { return nil }
+                    runner.send(line, attachments: [])
+                    guard runner.busy else { return nil }
+                    followsLatest = true
+                    return messages.last?.id
+                }, close: { line in
+                    prompt = line
+                    voiceMode = false
+                }).id(conversationID)
+            } else {
+                HStack(alignment: .bottom, spacing: 10) {
+                    Menu {
+                        if imageTool && ai.hasKey(.openai) && prompt.isEmpty {
+                            Button { prompt = "Görsel oluştur: " } label: { Label("Görsel oluştur", systemImage: "photo.badge.plus") }
+                        }
+                        Button { importing = true } label: { Label("Dosya", systemImage: "paperclip") }
+                        Button { pickingPhotos = true } label: { Label("Fotoğraf veya video", systemImage: "photo") }
+                        Button { mediaSheet = true } label: { Label("Medya arşivi", systemImage: "photo.on.rectangle.angled") }
+                    } label: {
+                        Image(systemName: "plus").font(.system(size: 20, weight: .medium))
+                            .frame(width: 38, height: 38)
+                            .background(AssistantTheme.field, in: Circle())
                     }
-                    Button { importing = true } label: { Label("Dosya", systemImage: "paperclip") }
-                    Button { pickingPhotos = true } label: { Label("Fotoğraf veya video", systemImage: "photo") }
-                    Button { mediaSheet = true } label: { Label("Medya arşivi", systemImage: "photo.on.rectangle.angled") }
-                } label: {
-                    Image(systemName: "plus").font(.system(size: 20, weight: .medium))
-                        .frame(width: 38, height: 38)
-                        .background(AssistantTheme.field, in: Circle())
-                }
-                .disabled(editing != nil || runner.busy)
-                .accessibilityLabel("Ek dosya veya medya")
+                    .disabled(editing != nil || runner.busy)
+                    .accessibilityLabel("Ek dosya veya medya")
 
-                TextField("Mesaj yaz…", text: $prompt, axis: .vertical)
-                    .lineLimit(1...8)
-                    .padding(.horizontal, 14).padding(.vertical, 11)
-                    .background(AssistantTheme.field, in: RoundedRectangle(cornerRadius: 17))
-                    .onSubmit(send)
-                if runner.busy {
-                    Button { runner.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 34)) }
-                        .tint(.red).accessibilityLabel("Durdur")
-                } else {
-                    Button(action: send) { Image(systemName: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill").font(.system(size: 34)) }
-                        .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (pending.isEmpty || editing != nil))
-                        .accessibilityLabel(editing == nil ? "Gönder" : "Düzenlemeyi gönder")
+                    TextField("Mesaj yaz…", text: $prompt, axis: .vertical)
+                        .lineLimit(1...8)
+                        .padding(.horizontal, 14).padding(.vertical, 11)
+                        .background(AssistantTheme.field, in: RoundedRectangle(cornerRadius: 17))
+                        .onSubmit(send)
+                    if runner.busy {
+                        Button { runner.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 34)) }
+                            .tint(.red).accessibilityLabel("Durdur")
+                    } else if prompt.isEmpty && editing == nil && pending.isEmpty {
+                        Button { voiceMode = true } label: {
+                            Image(systemName: "waveform.circle.fill").font(.system(size: 36))
+                        }.accessibilityLabel("Sesli sohbet")
+                    } else {
+                        Button(action: send) { Image(systemName: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill").font(.system(size: 34)) }
+                            .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (pending.isEmpty || editing != nil))
+                            .accessibilityLabel(editing == nil ? "Gönder" : "Düzenlemeyi gönder")
+                    }
                 }
             }
         }
