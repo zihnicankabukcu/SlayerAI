@@ -119,6 +119,7 @@ enum AssistantPrompts {
     @Published var status = ""
     @Published private(set) var streaming = ""
     @Published private(set) var liveTools: [ToolRecord] = []
+    private var pictureAttempted = false
     private var generatedFiles: [Attachment] = []
 
     private var auditOutcomes: [String: ToolAudit.Status] = [:]
@@ -235,6 +236,7 @@ enum AssistantPrompts {
         status = ""
         streaming = ""
         liveTools = []
+        pictureAttempted = false
         generatedFiles = []
         auditOutcomes = [:]
         expertBudget = ExpertCore.Budget(deep: UserDefaults.standard.bool(forKey: TaskJournal.deepKey))
@@ -265,12 +267,15 @@ enum AssistantPrompts {
                                                inProject: project != nil && library.chats(in: project?.id).count > 1,
                                                folders: folderNames)
         if conv.personalContext == false { tools.removeAll { $0.name.hasPrefix("memory_") || $0.name == "search_chats" || $0.name == "search_all_chats" || $0.name == "media_search" || $0.name == "media_read" } }
+        let imagesEnabled = ai.hasKey(.openai) && (UserDefaults.standard.object(forKey: "chat.imageTool") as? Bool != false)
+        if imagesEnabled { tools.append(Self.imageTool) }
         activeToolNames = tools.map(\.name)
         var system = AssistantPrompts.system(model: model, project: project, conversation: conv, tools: tools, folders: folderNames)
         for a in conv.messages.filter({ !($0.attachments ?? []).isEmpty }).suffix(3).flatMap({ $0.attachments ?? [] }) {
             if Task.isCancelled { return }
             do { try await MediaArchive.prepareAttachment(a) } catch { /* history indicates missing analysis explicitly */ }
         }
+        system += imagesEnabled ? "\nGörsel üretim aracı create_image etkin. Kullanıcı açıkça resim, portre, sahne veya düzenleme istediğinde kullan. Önceki yetenek beyanları eskimiş olabilir. Sıradan anlatıda veya yalnız yetenek sorusunda çağırma. Her mesajda en fazla bir üretim. Görseli uygulama gösterir, sahte bağlantı verme." : "\nGörsel üretimi için Araçlar > Görsel üretimi ve OpenAI anahtarı gerekir."
         let history = Self.history(from: conv.messages, budget: historyBudget)
         if UserDefaults.standard.object(forKey: ContextCore.recallKey) as? Bool ?? true {
             let archive = ConversationContext.archive(conv, excludingRecent: history.count)
@@ -308,9 +313,10 @@ enum AssistantPrompts {
             Task { [weak self] in await self?.autoTitle() }
         } catch is CancellationError {
             let partial = streaming.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !partial.isEmpty { appendReply(partial + " [durduruldu]", model: model) }
+            if !partial.isEmpty || !generatedFiles.isEmpty { appendReply(partial + " [durduruldu]", model: model) }
             status = "Durduruldu."
         } catch {
+            if !generatedFiles.isEmpty { appendReply("Ek oluşturuldu. Yanıt metni tamamlanamadı.", model: model) }
             status = error.localizedDescription
         }
     }
@@ -478,6 +484,7 @@ enum AssistantPrompts {
     }
 
     private func perform(_ call: AIToolCall, context: ToolContext) async -> String {
+        if call.name == "create_image" { return await makePicture(call) }
         if ["create_artifact", "revise_artifact", "create_chart"].contains(call.name) {
             guard !Task.isCancelled, ToolSettings.current.files,
                   let a = (try? JSONSerialization.jsonObject(with: Data(call.input.utf8))) as? [String: Any],
@@ -518,7 +525,7 @@ enum AssistantPrompts {
 
     private func toolEvent(_ call: AIToolCall, _ result: String?) {
         guard let result else {
-            liveTools.append(ToolRecord(callID: call.id, name: call.name, summary: AssistantTools.summary(call), running: true))
+            liveTools.append(ToolRecord(callID: call.id, name: call.name, summary: call.name == "create_image" ? "OpenAI · Görsel" : AssistantTools.summary(call), running: true))
             return
         }
         guard let i = liveTools.firstIndex(where: { $0.callID == call.id }) else { return }
@@ -625,3 +632,56 @@ enum AssistantPrompts {
     }
 }
 
+
+extension ChatRunner {
+    private static let imageTool = AITool(name: "create_image",
+        description: "OpenAI ile tek görsel üret veya düzenle. Yalnız açık üretim talebinde kullan. source=new sıfırdan, attached bu mesajdaki resimler, previous bu sohbetin en son üretilmiş görseli. Varsayılan medium. Onay ve ücret gerekir.",
+        schema: #"{"type":"object","properties":{"prompt":{"type":"string"},"source":{"type":"string","enum":["new","attached","previous"]},"quality":{"type":"string","enum":["low","medium","high"]},"size":{"type":"string","enum":["1024x1024","1536x1024","1024x1536"]}},"required":["prompt","source","quality","size"],"additionalProperties":false}"#)
+
+    private func makePicture(_ call: AIToolCall) async -> String {
+        guard !pictureAttempted else { return "HATA: Bu mesajda başka üretim yapma." }
+        pictureAttempted = true
+        guard let c = library.conversation(id), ai.hasKey(.openai),
+              UserDefaults.standard.object(forKey: "chat.imageTool") as? Bool != false,
+              let args = try? JSONDecoder().decode([String:String].self, from: Data(call.input.utf8)),
+              let prompt = args["prompt"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !prompt.isEmpty, prompt.count <= 6000,
+              let quality = args["quality"], ["low","medium","high"].contains(quality),
+              let size = args["size"], ["1024x1024","1536x1024","1024x1536"].contains(size)
+        else { return "HATA: Görsel ayarlarını ve OpenAI bağlantısını kontrol et." }
+        let refs: [Attachment]
+        switch args["source"] ?? "" {
+        case "new": refs = []
+        case "attached":
+            refs = (c.messages.last(where: { $0.role == "USER" })?.attachments ?? []).filter { $0.kind == .image }
+            guard (1...6).contains(refs.count) else { return "HATA: Bu mesaja 1–6 referans resmi ekle." }
+        case "previous":
+            guard let last = c.messages.reversed().filter({ $0.role == "AI" }).compactMap({ $0.attachments?.last(where: { $0.kind == .image }) }).first else { return "HATA: Önceki görsel bulunamadı. Referansı tekrar ekle." }
+            refs = [last]
+        default: return "HATA: Geçersiz kaynak."
+        }
+        guard UIApplication.shared.applicationState == .active, WorkspaceStore.shared.error == nil else { return "HATA: Çalışma alanı bağlı ve uygulama ön planda olmalı." }
+        let names = refs.isEmpty ? "Yeni görsel" : refs.map(\.name).joined(separator: ", ")
+        let request = ApprovalRequest(title: "Ücretli görsel isteği gönderilsin mi?",
+            detail: "OpenAI · \(AIEngine.pictureModel) · 1 PNG · \(size) · \(quality)\n\(names)\n\nAşağıdaki metin ve belirtilen referansların sohbet kopyaları OpenAI’a gönderilir. API kredisi kullanılır. Sonuç medya arşivine kaydedilir.\n\n" + prompt,
+            chat: c.title, icon: "photo", alwaysKey: nil, alwaysLabel: "")
+        guard await ApprovalCenter.shared.request(request), !Task.isCancelled else { return "HATA: İptal edildi. Tekrar deneme." }
+        let inputs = refs.compactMap { FileStore.data(for: $0) }
+        guard inputs.count == refs.count, inputs.allSatisfy({ $0.starts(with: [255,216]) }),
+              inputs.reduce(0, { $0 + $1.count }) < 40_000_000 else { return "HATA: Referanslar indirilemedi veya fazla büyük." }
+        let data: Data
+        do {
+            data = try await ai.picture(prompt: prompt, quality: quality, size: size, jpegInputs: inputs)
+        } catch { return "HATA: \(error.localizedDescription) Üretim doğrulanamadı. Otomatik tekrar yok." }
+        do {
+            let file = try FileStore.importData(data, name: "Slayer-\(UUID().uuidString.prefix(10)).png")
+            guard try ArtifactOutput.original(file) == data else { throw WorkspaceError("PNG doğrulanamadı.") }
+            library.update(id) { $0.files.append(file) }
+            generatedFiles.append(file)
+            guard library.conversation(id)?.files.contains(where: { $0.id == file.id }) == true else {
+                return "HATA: Görsel arşivlendi, sohbet bağlantısı doğrulanamadı. Yeniden üretme."
+            }
+            return "Görsel medya arşivinde doğrulandı. \(file.name) · \(size) · \(quality). Sohbet ekinde gösterilecek. İçeriğini gördüğünü veya iCloud aktarımının bittiğini iddia etme."
+        } catch { return "HATA: Üretim tamamlandı fakat arşiv kaydı doğrulanamadı. Ücret oluşmuş olabilir. Yeniden üretme. " + error.localizedDescription }
+    }
+}
