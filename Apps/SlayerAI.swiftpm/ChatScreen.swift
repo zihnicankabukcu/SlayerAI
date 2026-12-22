@@ -876,6 +876,7 @@ private struct ChatInspector: View {
     let personal: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var names: [String] = []
+    @State private var usage = ""
     @State private var plan: AgentPlan?
     @State private var issue: String?
 
@@ -913,6 +914,13 @@ private struct ChatInspector: View {
                         Text("Bu sohbette kayıtlı plan yok.").foregroundStyle(.secondary)
                     }
                 }
+                Section("Bu sohbetin API kullanımı") {
+                    DisclosureGroup("Kayıtlı çağrılar") {
+                        Text(verbatim: usage).font(.footnote).textSelection(.enabled)
+                        Text("Son 10.000 uygulama kaydıyla sınırlı. Kesilen çağrılar eksik olabilir. Fatura tutarını göstermez.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Section("Sonraki mesaj · \(Set(names).count) araç") {
                     Label(personal ? "Kişisel bağlama izin var" : "Kişisel bağlam kapalı", systemImage: "brain")
                     Text("Liste ayarları yansıtır. Bağlantılar ve hesap izinleri sınanmadı.").font(.footnote)
@@ -942,6 +950,8 @@ private struct ChatInspector: View {
 
     private func reload() {
         names = runner.nextToolNames()
+        let rows = AssistantAI.engine.usageEvents.filter { $0.chatID == chatID }
+        usage = rows.isEmpty ? "Kayıt yok." : AIUsageEvent.report(rows)
         issue = nil
         do { plan = try TaskJournal.plans(chatID).last }
         catch { plan = nil; issue = "Plan okunamadı. \(error.localizedDescription)" }

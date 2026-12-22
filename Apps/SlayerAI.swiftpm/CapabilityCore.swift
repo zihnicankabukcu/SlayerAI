@@ -7,6 +7,11 @@ enum CapabilityCore {
         var id: String { title }
     }
 
+    static func recurringFailures(_ history: [String], enabled: [String]) -> [String] {
+        let groups = Dictionary(grouping: history, by: { $0 })
+        return Set(enabled).filter { (groups[$0]?.count ?? 0) > 1 }.sorted()
+    }
+
     static func allowed(_ name: String, personal: Bool) -> Bool {
         personal || (!name.hasPrefix("memory_") &&
             !["search_chats", "search_all_chats", "media_search", "media_read"].contains(name))
@@ -24,7 +29,7 @@ enum CapabilityCore {
             ("Ajan ve planlama", ["expert_consult","task_plan_start","task_plan_update","capability_report","task_plan_read","audit_current_run","self_check"]),
             ("Otomasyon", ["automation_create","automation_list","automation_report","automation_cancel"]),
             ("Python sunucusu", ["python_run","python_status"]),
-            ("GitHub / TestFlight", ["github_status","github_testflight_status","github_pr_review","github_merge_pr","github_testflight_prepare","github_testflight_dispatch"]),
+            ("GitHub / TestFlight", ["github_status","github_list","github_read","github_create_branch","github_write","github_open_pr","github_pr_list","github_ci","github_testflight_status","github_pr_review","github_merge_pr","github_testflight_prepare","github_testflight_dispatch"]),
             ("Dosya kapsamı", ["connect_folder","list_folder","read_folder_file","write_folder_file","read_file","list_files","search_file"]),
             ("API ölçümü", ["usage_report"]),
             ("Apple uygulamaları", ["apple_calendar_list","apple_calendar_create","apple_reminder_list","apple_reminder_create"])

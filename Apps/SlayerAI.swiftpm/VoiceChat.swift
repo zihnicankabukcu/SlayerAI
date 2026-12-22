@@ -11,6 +11,7 @@ private func feedSpeech(_ request: SFSpeechAudioBufferRecognitionRequest) -> AVA
 @MainActor
 private final class VoiceInput: ObservableObject {
     @Published var draft = ""
+    @Published private(set) var utterance = UUID()
     @Published var hint = ""
     @Published private(set) var active = false
     private var token = UUID()
@@ -90,6 +91,7 @@ private final class VoiceInput: ObservableObject {
                         guard let self, self.token == id else { return }
                         if let line, !line.isEmpty { self.draft = prefix + line }
                         if final || failed { self.stop() }
+                        if final && !failed, let line, !line.isEmpty { self.utterance = UUID() }
                         if failed && !final { self.hint = "Tanıma durdu. Metni kontrol et." }
                     }
                 }
@@ -185,8 +187,8 @@ struct VoiceControls: View {
                 .padding(10).background(AssistantTheme.field, in: RoundedRectangle(cornerRadius: 14))
             HStack {
                 Button {
-                    if input.active { pause?.cancel(); input.stop() }
-                    else { silence(); input.start(language) }
+                    if input.active { pause?.cancel(); handsFree = false; input.stop() }
+                    else { pause?.cancel(); spoken = nil; silence(); input.start(language) }
                 } label: {
                     Label(input.active ? "Bitir" : (speaker.speaking != nil ? "Sözünü kes" : "Konuş"), systemImage: input.active ? "stop.fill" : "mic.fill")
                 }.disabled(runner.busy).tint(input.active ? Color.red : AssistantTheme.accent)
@@ -205,6 +207,16 @@ struct VoiceControls: View {
                 }
             }.buttonStyle(.bordered).controlSize(.large)
         }
+        .onChange(of: input.utterance) { _, _ in
+            guard handsFree, !input.active else { return }
+            pause?.cancel()
+            let transcript = input.draft
+            pause = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, handsFree, !input.active, input.draft == transcript else { return }
+                finishTurn()
+            }
+        }
         .onChange(of: input.draft) { _, line in
             pause?.cancel()
             guard handsFree, input.active, !line.isEmpty else { return }
@@ -221,9 +233,9 @@ struct VoiceControls: View {
             input.start(language)
         }
         .onChange(of: runner.busy) { _, busy in
-            if busy { input.stop(); return }
+            if busy { pause?.cancel(); input.stop(); return }
             defer { waiting = nil }
-            guard readReply, phase == .active, let waiting, let reply = messages.last,
+            guard !input.active, readReply, phase == .active, let waiting, let reply = messages.last,
                   reply.role == "AI", messages.dropLast().last?.id == waiting,
                   !reply.text.hasSuffix(" [durduruldu]"), speaker.speaking == nil else { return }
             let text = InterfaceMessageParser.parse(reply.text).compactMap { part -> String? in
@@ -240,7 +252,7 @@ struct VoiceControls: View {
             stopLoop()
         }
         .onChange(of: phase) { _, next in
-            if next == .background { stopLoop() }
+            if next != .active && handsFree { stopLoop() } else if next == .background { stopLoop() }
         }
         .onDisappear {
             pause?.cancel()
