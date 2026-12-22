@@ -316,8 +316,15 @@ enum AssistantPrompts {
             if !partial.isEmpty || !generatedFiles.isEmpty { appendReply(partial + " [durduruldu]", model: model) }
             status = "Durduruldu."
         } catch {
-            if !generatedFiles.isEmpty { appendReply("Ek oluşturuldu. Yanıt metni tamamlanamadı.", model: model) }
-            status = error.localizedDescription
+            let partial = streaming.trimmingCharacters(in: .whitespacesAndNewlines)
+            if backgroundWork?.silentTimeExpired == true && !partial.isEmpty {
+                appendReply(partial + " [durduruldu]", model: model)
+            } else if !generatedFiles.isEmpty {
+                appendReply("Ek oluşturuldu. Yanıt metni tamamlanamadı.", model: model)
+            }
+            status = backgroundWork?.silentTimeExpired == true
+                ? "Arka plan süresi doldu. İstek otomatik tekrarlanmadı. " + error.localizedDescription
+                : error.localizedDescription
         }
     }
 

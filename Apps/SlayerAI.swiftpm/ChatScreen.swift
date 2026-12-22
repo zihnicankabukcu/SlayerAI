@@ -59,6 +59,9 @@ private struct ChatBody: View {
         .navigationTitle(conversation?.title ?? "Sohbet")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                ModelMenu(disabled: runner.busy)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
@@ -109,7 +112,7 @@ private struct ChatBody: View {
     private var messageList: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: 24) {
                     if messages.isEmpty && !runner.busy { emptyState }
                     ForEach(messages) { m in
                         MessageRow(
@@ -137,8 +140,8 @@ private struct ChatBody: View {
                     }
                     Color.clear.frame(height: 1).id("END")
                 }
-                .padding(.horizontal, 16).padding(.vertical, 16)
-                .frame(maxWidth: 860)
+                .padding(.horizontal, 18).padding(.vertical, 22)
+                .frame(maxWidth: 804)
                 .frame(maxWidth: .infinity)
             }
             .scrollBounceBehavior(.always)
@@ -227,12 +230,11 @@ private struct ChatBody: View {
 
     @ViewBuilder private var liveSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(ai.model, systemImage: "waveform.path").font(.caption.weight(.semibold)).foregroundStyle(AssistantTheme.accent)
             if !runner.liveTools.isEmpty { ToolChips(tools: runner.liveTools) }
             if runner.streaming.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView()
-                    Text(runner.liveTools.contains { $0.running } ? "Araç çalışıyor…" : "\(ai.model) düşünüyor…")
+                    Text(runner.liveTools.contains { $0.running } ? "Araç çalışıyor…" : "Düşünüyor…")
                         .font(.footnote).foregroundStyle(AssistantTheme.dim)
                 }
             } else {
@@ -251,25 +253,27 @@ private struct ChatBody: View {
     }
 
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("SLAYER AI").font(.system(size: 34, weight: .heavy, design: .monospaced)).foregroundStyle(AssistantTheme.accent)
-            Text(ai.isReady ? "\(ai.provider.title) · \(ai.model) hazır. Ne konuşuyoruz?" : ai.readinessHint)
+        VStack(spacing: 14) {
+            Image(systemName: "waveform")
+                .font(.system(size: 32, weight: .medium))
+                .foregroundStyle(AssistantTheme.accent)
+                .frame(width: 68, height: 68)
+                .background(AssistantTheme.accent.opacity(0.09), in: Circle())
+            Text("Ne konuşalım?")
+                .font(.largeTitle.weight(.semibold))
+            Text(ai.isReady ? "Bir mesaj yaz, dosya ekle veya sesli sohbeti başlat." : ai.readinessHint)
                 .foregroundStyle(ai.isReady ? AssistantTheme.dim : .orange)
             if !ai.isReady { Button("Ayarları aç") { app.settingsOpen = true }.buttonStyle(.borderedProminent) }
         }
-        .padding(.top, 60)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 76)
     }
 
     // MARK: Giriş çubuğu
 
     private var inputBar: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                ModelMenu(disabled: runner.busy)
-                Spacer()
-                toolsMenu
-            }
-
             if !notice.isEmpty {
                 HStack {
                     Text(notice).font(.footnote).foregroundStyle(.orange)
@@ -312,7 +316,7 @@ private struct ChatBody: View {
                     voiceMode = false
                 }).id(conversationID)
             } else {
-                HStack(alignment: .bottom, spacing: 10) {
+                HStack(alignment: .bottom, spacing: 4) {
                     Menu {
                         if imageTool && ai.hasKey(.openai) && prompt.isEmpty {
                             Button { prompt = "Görsel oluştur: " } label: { Label("Görsel oluştur", systemImage: "photo.badge.plus") }
@@ -321,38 +325,41 @@ private struct ChatBody: View {
                         Button { pickingPhotos = true } label: { Label("Fotoğraf veya video", systemImage: "photo") }
                         Button { mediaSheet = true } label: { Label("Medya arşivi", systemImage: "photo.on.rectangle.angled") }
                     } label: {
-                        Image(systemName: "plus").font(.system(size: 20, weight: .medium))
-                            .frame(width: 38, height: 38)
-                            .background(AssistantTheme.field, in: Circle())
+                        Image(systemName: "plus").font(.title3)
+                            .frame(width: 44, height: 44).contentShape(Circle())
                     }
                     .disabled(editing != nil || runner.busy)
                     .accessibilityLabel("Ek dosya veya medya")
 
                     TextField("Mesaj yaz…", text: $prompt, axis: .vertical)
                         .lineLimit(1...8)
-                        .padding(.horizontal, 14).padding(.vertical, 11)
-                        .background(AssistantTheme.field, in: RoundedRectangle(cornerRadius: 17))
+                        .padding(.horizontal, 3).padding(.vertical, 11)
                         .onSubmit(send)
+                    toolsMenu
                     if runner.busy {
-                        Button { runner.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 34)) }
+                        Button { runner.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 34)).frame(width: 44, height: 44) }
                             .tint(.red).accessibilityLabel("Durdur")
                     } else if prompt.isEmpty && editing == nil && pending.isEmpty {
                         Button { voiceMode = true } label: {
-                            Image(systemName: "waveform.circle.fill").font(.system(size: 36))
+                            Image(systemName: "waveform.circle.fill").font(.system(size: 36)).frame(width: 44, height: 44)
                         }.accessibilityLabel("Sesli sohbet")
                     } else {
-                        Button(action: send) { Image(systemName: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill").font(.system(size: 34)) }
+                        Button(action: send) { Image(systemName: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill").font(.system(size: 34)).frame(width: 44, height: 44) }
                             .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (pending.isEmpty || editing != nil))
                             .accessibilityLabel(editing == nil ? "Gönder" : "Düzenlemeyi gönder")
                     }
                 }
+                .buttonStyle(.borderless)
+                .tint(AssistantTheme.accent)
+                .padding(.horizontal, 7).padding(.vertical, 6)
+                .background(AssistantTheme.panel, in: RoundedRectangle(cornerRadius: 27, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 27, style: .continuous).stroke(.white.opacity(0.11), lineWidth: 1).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 10)
-        .frame(maxWidth: 900)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(maxWidth: 804)
         .frame(maxWidth: .infinity)
-        .background(AssistantTheme.panel)
-        .overlay(alignment: .top) { Rectangle().fill(AssistantTheme.dim.opacity(0.13)).frame(height: 1) }
     }
 
     private var toolsMenu: some View {
@@ -362,10 +369,9 @@ private struct ChatBody: View {
             Toggle(isOn: $fileTools) { Label("Dosyalar ve proje sohbetleri", systemImage: "doc.text.magnifyingglass") }
             Toggle(isOn: $folderTools) { Label("Klasörler", systemImage: "folder") }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "wrench.and.screwdriver")
-                Text(toolsLabel).font(.footnote)
-            }
+            Image(systemName: "slider.horizontal.3")
+                .font(.body).frame(width: 44, height: 44)
+                .accessibilityLabel(toolsLabel)
             .foregroundStyle(webTools || fileTools || folderTools || (imageTool && ai.hasKey(.openai)) ? AssistantTheme.accent : AssistantTheme.dim)
         }
         .disabled(runner.busy)
@@ -448,9 +454,6 @@ private struct MessageRow: View {
             HStack {
                 if isUser { Spacer(minLength: 34) }
                 VStack(alignment: .leading, spacing: 8) {
-                    if !isUser {
-                        Label(message.model ?? "SLAYER AI", systemImage: "waveform.path").font(.caption.weight(.semibold)).foregroundStyle(AssistantTheme.accent)
-                    }
                     if let tools = message.tools, !tools.isEmpty { ToolChips(tools: tools) }
                     if let files = message.attachments, !files.isEmpty {
                         if isUser { AttachmentStrip(files: files) }
@@ -482,11 +485,24 @@ private struct MessageRow: View {
                         }
                     }
                 }
-                .padding(.horizontal, isUser ? 14 : 0).padding(.vertical, isUser ? 10 : 2)
+                .padding(.horizontal, isUser ? 17 : 0).padding(.vertical, isUser ? 12 : 2)
                 .frame(maxWidth: isUser ? nil : .infinity, alignment: .leading)
                 .background(isUser ? AssistantTheme.userBubble : Color.clear, in: RoundedRectangle(cornerRadius: 18))
             }
-            actions
+            if isUser {
+                Menu {
+                    Button { UIPasteboard.general.string = message.text } label: { Label("Kopyala", systemImage: "doc.on.doc") }
+                    Button(action: onEdit) { Label("Düzenle", systemImage: "pencil") }.disabled(busy)
+                    Button { exportSheet = true } label: { Label("Dışa aktar", systemImage: "square.and.arrow.up") }
+                    Button(role: .destructive, action: onDelete) { Label("Mesajı sil", systemImage: "trash") }.disabled(busy)
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 44, height: 32).contentShape(Rectangle())
+                }
+                .foregroundStyle(AssistantTheme.dim)
+                .accessibilityLabel("Mesaj seçenekleri")
+            } else {
+                actions
+            }
         }
         .sheet(isPresented: $exportSheet) { ArtifactExportSheet(initialName: "Mesaj", content: message.text) }
     }
@@ -505,15 +521,12 @@ private struct MessageRow: View {
                 }
                 .accessibilityLabel("Sesli oku")
             }
-            if isUser {
-                Button(action: onEdit) { Image(systemName: "pencil") }
-                    .disabled(busy).accessibilityLabel("Düzenle")
-            }
             if isLastAI {
                 Button(action: onRetry) { Image(systemName: "arrow.clockwise") }
                     .disabled(busy).accessibilityLabel("Yeniden üret")
             }
             Menu {
+                if let model = message.model { Text(model) }
                 Button { exportSheet = true } label: { Label("Dışa aktar", systemImage: "square.and.arrow.up") }
                 Button(role: .destructive, action: onDelete) { Label("Mesajı sil", systemImage: "trash") }
             } label: { Image(systemName: "ellipsis") }
