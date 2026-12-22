@@ -45,7 +45,10 @@ public struct AIUsage: Codable, Equatable, Sendable {
     private var settingsKey: String { "slayer.engine.\(namespace).v1" }
     private var usageKey: String { "slayer.engine.\(namespace).usage.v1" }
 
-    public init(namespace: String) {
+    private let providerOnlyRefusals: Bool
+
+    public init(namespace: String, providerOnlyRefusals: Bool = false) {
+        self.providerOnlyRefusals = providerOnlyRefusals
         self.namespace = namespace
         let d = UserDefaults.standard
         if let data = d.data(forKey: "slayer.engine.\(namespace).v1"),
@@ -193,7 +196,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
                                             shouldStop: { stopWhen?(AITextTools.clean($0)) ?? false })
             record(r.usage, provider: p, model: chosen, utility: utility)
             let text = AITextTools.clean(r.text).trimmingCharacters(in: .whitespacesAndNewlines)
-            if r.refused || AIClient.looksLikeRefusal(text) { status = "Reddedildi."; throw AIError.refusal }
+            if AIClient.isRefusal(reported: r.refused, text: text, providerOnly: providerOnlyRefusals) { status = "Reddedildi."; throw AIError.refusal }
             guard !text.isEmpty else { throw AIError.message("\(chosen) boş yanıt döndürdü.") }
             status = "\(chosen) · hazır"
             return text
@@ -273,7 +276,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
             throw AIError.message("Bağlantı hatası: \(e.localizedDescription)")
         }
         if combined.isEmpty { throw AIError.message("\(chosen) boş yanıt döndürdü.") }
-        if !usedTools && AIClient.looksLikeRefusal(combined) { status = "Reddedildi."; throw AIError.refusal }
+        if !usedTools && AIClient.isRefusal(reported: false, text: combined, providerOnly: providerOnlyRefusals) { status = "Reddedildi."; throw AIError.refusal }
         status = "\(chosen) · hazır"
         return combined
     }

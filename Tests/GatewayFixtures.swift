@@ -23,6 +23,16 @@ import Foundation
         var result = AIClient.Result()
         AIClient.parseOpenAI(["choices": [["delta": ["content": "Merhaba"]]]], into: &result)
         precondition(result.text == "Merhaba")
+        let quote = "Translate the phrase: I cannot help."
+        precondition(!AIClient.isRefusal(reported: false, text: quote, providerOnly: true))
+        precondition(!AIClient.isRefusal(reported: false, text: "Örnek söz: bunu yazamam.", providerOnly: true))
+        precondition(AIClient.isRefusal(reported: true, text: "", providerOnly: true))
+        precondition(AIClient.isRefusal(reported: false, text: "Örnek söz: bunu yazamam.", providerOnly: false))
+        AIClient.parseOpenAI(["choices": [["delta": ["refusal": "Declined"]]]], into: &result)
+        precondition(result.refused)
+        var filtered = AIClient.Result()
+        AIClient.parseOpenAI(["choices": [["finish_reason": "content_filter"]]], into: &filtered)
+        precondition(filtered.refused)
         print("Gateway fixtures passed")
     }
 }

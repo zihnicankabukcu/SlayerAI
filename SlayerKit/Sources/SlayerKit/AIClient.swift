@@ -507,6 +507,7 @@ struct AIClient {
     static func parseOpenAI(_ o: [String: Any], into r: inout Result) {
         if let choices = o["choices"] as? [[String: Any]], let first = choices.first {
             if let d = first["delta"] as? [String: Any] {
+                if let refusal = d["refusal"] as? String, !refusal.isEmpty { r.refused = true }
                 if let t = d["content"] as? String { r.text += t }
                 if let tcs = d["tool_calls"] as? [[String: Any]] {
                     for tc in tcs {
@@ -566,6 +567,11 @@ struct AIClient {
             return hint
         }
         return hint + " " + String(detail.prefix(260))
+    }
+
+    // Legacy clients can opt into the old text heuristic. A quote is not a provider signal.
+    static func isRefusal(reported: Bool, text: String, providerOnly: Bool) -> Bool {
+        reported || (!providerOnly && looksLikeRefusal(text))
     }
 
     /// Açık reddi metinden yakala (bazı sağlayıcılar ayrı durum kodu vermez).
