@@ -18,6 +18,15 @@ enum Route: Hashable {
 @MainActor final class AppState: ObservableObject {
     @Published var route: Route?
     @Published var settingsOpen = false
+    @Published var chatCreationError: String?
+
+    func openNewChat(in projectID: UUID?, library: Library) {
+        guard let id = library.newConversation(in: projectID) else {
+            chatCreationError = library.loadError.isEmpty ? "Sohbet kaydedilemedi." : library.loadError
+            return
+        }
+        route = .chat(id)
+    }
 }
 
 @main
@@ -57,6 +66,14 @@ struct RootView: View {
             detail
         }
         .sheet(isPresented: $app.settingsOpen) { SettingsSheet() }
+        .alert("Yeni sohbet açılamadı", isPresented: Binding(
+            get: { app.chatCreationError != nil }, set: { if !$0 { app.chatCreationError = nil } }
+        )) {
+            Button("Çalışma alanı ayarları") { app.chatCreationError = nil; app.settingsOpen = true }
+            Button("Tamam", role: .cancel) { app.chatCreationError = nil }
+        } message: {
+            Text(app.chatCreationError ?? "")
+        }
         .background(
             Color.clear.sheet(item: Binding(get: { approvals.current }, set: { _ in })) { request in
                 ApprovalSheet(request: request)
@@ -69,7 +86,7 @@ struct RootView: View {
                 if let latest = library.conversations.max(by: { $0.updatedAt < $1.updatedAt }) {
                     app.route = .chat(latest.id)
                 } else {
-                    app.route = .chat(library.newConversation(in: nil))
+                    app.openNewChat(in: nil, library: library)
                 }
             }
             await ai.refreshCatalogsIfNeeded()
@@ -96,8 +113,19 @@ struct RootView: View {
         case .project(let id)?:
             ProjectScreen(projectID: id).id(id)
         case nil:
-            ContentUnavailableView("SLAYER AI", systemImage: "bubble.left.and.bubble.right",
-                                   description: Text("Soldan bir sohbet seç ya da yeni sohbet başlat."))
+            if let error = WorkspaceStore.shared.error {
+                ContentUnavailableView {
+                    Label("Çalışma alanı erişilemiyor", systemImage: "externaldrive.badge.exclamationmark")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Çalışma alanı ayarları") { app.settingsOpen = true }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else {
+                ContentUnavailableView("SLAYER AI", systemImage: "bubble.left.and.bubble.right",
+                                       description: Text("Soldan bir sohbet seç ya da yeni sohbet başlat."))
+            }
         }
     }
 }
@@ -233,7 +261,7 @@ struct SidebarView: View {
     }
 
     private func newChat(in projectID: UUID?) {
-        app.route = .chat(library.newConversation(in: projectID))
+        app.openNewChat(in: projectID, library: library)
     }
 
     private var promptTitle: String {
@@ -352,8 +380,10 @@ struct SettingsSheet: View {
                     Text("Kişilik: asistanın karakteri. Profilim: asistanın seni tanıması için. Profil, kişisel bağlam açık olduğunda isteğe eklenir; kişilik her zaman kullanılır ve seçili yapay zekâ sağlayıcısına gönderilir; profilde paylaşmak istemediğin bir şey varsa çıkar.")
                 }
                 Section {
-                    Label(WorkspaceStore.shared.cloud ? "iCloud çalışma alanı bağlı" : "Cihaz içi çalışma alanı",
-                          systemImage: WorkspaceStore.shared.cloud ? "icloud.fill" : "internaldrive")
+                    Label(WorkspaceStore.shared.error != nil ? "Çalışma alanı erişilemiyor" :
+                          (WorkspaceStore.shared.cloud ? "iCloud çalışma alanı bağlı" : "Cihaz içi çalışma alanı"),
+                          systemImage: WorkspaceStore.shared.error != nil ? "externaldrive.badge.exclamationmark" :
+                          (WorkspaceStore.shared.cloud ? "icloud.fill" : "internaldrive"))
                     if let error = WorkspaceStore.shared.error { Text(error).foregroundStyle(.orange) }
                     Button { pickingWorkspace = true; pickingFolder = true } label: { Label("iCloud SlayerAI klasörünü seç", systemImage: "folder.badge.plus") }
                         .disabled(library.isBusy)

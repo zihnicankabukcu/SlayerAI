@@ -17,8 +17,16 @@ final class WorkspaceStore {
     private init() {
         let fm = FileManager.default
         guard let bookmark = UserDefaults.standard.data(forKey: Self.bookmarkKey) else {
-            root = Self.localRoot; cloud = false; error = nil; scopedURL = nil
-            try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+            let local = Self.localRoot
+            let failure: String?
+            do {
+                try fm.createDirectory(at: local, withIntermediateDirectories: true)
+                try WorkspacePathGuard.ensureLayout(in: local, memoryFolders: MemoryStore.Category.allCases.map(\.folder))
+                failure = nil
+            } catch {
+                failure = error.localizedDescription
+            }
+            root = local; cloud = false; error = failure; scopedURL = nil
             return
         }
         var access: URL?
@@ -82,19 +90,7 @@ final class WorkspaceStore {
                     }
                     try Data("{\"version\":1}".utf8).write(to: marker, options: .atomic)
                 }
-                for name in ["conversations", "files", "memory", "Media", "Agents"] {
-                    let dir = folder.appendingPathComponent(name, isDirectory: true)
-                    if !fm.fileExists(atPath: dir.path) { try fm.createDirectory(at: dir, withIntermediateDirectories: false) }
-                    guard dir.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().appendingPathComponent(name).path else { throw WorkspaceError("Klasör bağlantısı güvenli değil: \(name)") }
-                }
-                let memory = folder.appendingPathComponent("memory", isDirectory: true)
-                for category in MemoryStore.Category.allCases {
-                    let child = memory.appendingPathComponent(category.folder, isDirectory: true)
-                    guard child.resolvingSymlinksInPath().path == memory.resolvingSymlinksInPath().appendingPathComponent(category.folder).path else {
-                        throw WorkspaceError("Hafıza alt klasörü güvenli değil: \(category.folder)")
-                    }
-                    if !fm.fileExists(atPath: child.path) { try fm.createDirectory(at: child, withIntermediateDirectories: false) }
-                }
+                try WorkspacePathGuard.ensureLayout(in: folder, memoryFolders: MemoryStore.Category.allCases.map(\.folder))
             } catch { failure = error }
         }
         if let coordination { throw coordination }
@@ -115,7 +111,7 @@ final class WorkspaceStore {
     }
 
     static func write(_ data: Data, to url: URL, expected: Data? = nil, compare: Bool = false) throws {
-        guard shared.error == nil else { throw WorkspaceError("Çalışma alanı bağlı değil.") }
+        if let error = shared.error { throw WorkspaceError("Çalışma alanı bağlı değil: " + error) }
         var failure: Error?
         var err: NSError?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &err) { u in
@@ -136,7 +132,7 @@ final class WorkspaceStore {
     }
 
     static func remove(_ url: URL, expected: Data?) throws {
-        guard shared.error == nil else { throw WorkspaceError("Çalışma alanı bağlı değil.") }
+        if let error = shared.error { throw WorkspaceError("Çalışma alanı bağlı değil: " + error) }
         var failure: Error?
         var err: NSError?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &err) { u in
@@ -241,10 +237,10 @@ enum MemoryStore {
     }
     private static var dir: URL { WorkspaceStore.shared.root.appendingPathComponent("memory", isDirectory: true) }
     private static var safeRoot: Bool {
-        WorkspaceStore.shared.error == nil && dir.resolvingSymlinksInPath().path == WorkspaceStore.shared.root.resolvingSymlinksInPath().appendingPathComponent("memory").path
+        WorkspaceStore.shared.error == nil && WorkspacePathGuard.existingChild("memory", in: WorkspaceStore.shared.root) != nil
     }
     private static func safe(_ folder: URL) -> Bool {
-        folder.resolvingSymlinksInPath().path == dir.resolvingSymlinksInPath().appendingPathComponent(folder.lastPathComponent).path
+        safeRoot && WorkspacePathGuard.existingChild(folder.lastPathComponent, in: dir) != nil
     }
 
     private static func versions() -> [Note] {
@@ -447,9 +443,8 @@ enum MemoryStore {
         let group = n.group
         let k = n.key
         do {
-            let folder = dir.appendingPathComponent(group.folder, isDirectory: true)
-            guard safe(folder) else { throw WorkspaceError("Hafıza alt klasör bağlantısı güvenli değil.") }
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard safeRoot else { throw WorkspaceError("Hafıza klasörü erişilemiyor.") }
+            let folder = try WorkspacePathGuard.ensureChild(group.folder, in: dir)
             let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
             let url = folder.appendingPathComponent(n.id.uuidString + ".json")
             let bytes = try enc.encode(n)

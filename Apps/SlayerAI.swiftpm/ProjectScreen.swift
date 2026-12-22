@@ -53,7 +53,7 @@ struct ProjectScreen: View {
                             }
                         }
                     }
-                    Button { app.route = .chat(library.newConversation(in: projectID)) } label: {
+                    Button { app.openNewChat(in: projectID, library: library) } label: {
                         Label("Yeni sohbet", systemImage: "square.and.pencil")
                     }
                 }
