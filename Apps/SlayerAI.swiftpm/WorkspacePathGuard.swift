@@ -10,6 +10,11 @@ import Glibc
 /// canonical filesystem identity. Only ordinary directories are accepted; a
 /// symlink (including a dangling one) or a regular file is never followed or replaced.
 enum WorkspacePathGuard {
+    // Preserve the original installation, including existing iCloud bookmarks.
+    static func workspaceName(bundleID: String) -> String {
+        bundleID.lowercased() == "com.zihnicankabukcu.slayerai" ? "SlayerAI" : "Workspace-" + bundleID
+    }
+
     enum Failure: LocalizedError {
         case invalidName(String), unsafeParent, unsafeEntry(String), inaccessible(String, Int32)
         var errorDescription: String? {

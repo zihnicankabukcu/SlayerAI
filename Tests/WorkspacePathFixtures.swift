@@ -11,6 +11,10 @@ struct WorkspacePathFixtures {
     }
 
     static func main() throws {
+        let original = WorkspacePathGuard.workspaceName(bundleID: "com.zihnicankabukcu.slayerai")
+        let copy = WorkspacePathGuard.workspaceName(bundleID: "org.example.second")
+        require(original == "SlayerAI", "Existing workspace must survive an upgrade")
+        require(copy != original && copy != WorkspacePathGuard.workspaceName(bundleID: "org.example.third"), "Distinct workspaces")
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent("slayer-path-test-\(UUID())", isDirectory: true)
         try fm.createDirectory(at: base, withIntermediateDirectories: true)

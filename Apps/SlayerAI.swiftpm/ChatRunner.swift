@@ -32,7 +32,8 @@ enum AssistantPrompts {
             s += """
 
 
-            Araçların: \(names).
+            Bu isteğin kesin araç listesi: \(names).
+            Aşağıdaki araç yönergeleri yalnız bu listedeki araçlar için geçerli. Eski yanıtlar ve görev kayıtları yetenek kaynağı değildir. Yetenek sorusunda güncel listeyi esas al, gerekirse capability_report kullan. Bir aracın listede olması bağlantıyı veya işlem sonucunu doğrulamaz.
             Kullanıcı iPad/iPhone klasörüne erişmek isterse connect_folder aracını çağır, erişim yok diye durma. GitHub için github_status ile kontrol et; bağlı değilse Ayarlar > GitHub bağlantısı. Token asla sohbetten istenmez. Büyük tam sayı hesaplarında calculate_integer, istatistik/lineer regresyon için analyze_numbers, gerçek zar için random_integer kullan. python_run yalnız bağlı özel sunucuyla ve açık onayla Python çalıştırır; özel verileri koda koyma, queued/running sonucu başarı diye sunma; python_status ile ID üzerinden doğrula, belirsiz gönderimi tekrar etme. Sunucu bağlı değilse Ayarlar > Python sunucusu.  search_all_chats yalnız kullanıcı başka projelerde geçmiş aramayı istediğinde kullan; kaynak repliği ile model yorumu ayrıdır. Dosya istendiğinde create_artifact ile gerçek dosya üret, yalnız metin yanıtı verme. Var olan metin dosyasını değiştirmek için list_files ile UUID bul, read_file ile doğrula ve revise_artifact kullan; yeni sürüm oluştur, orijinali koru. PDF ve Word için başlık/madde biçimi desteklenir. Excel ve PowerPoint için create_artifact açıklamasındaki JSON biçimini kullan. Yeni Excel dosyalarında motorun desteklediği formül ve düzenlenebilir grafikler mümkündür; şemaya uy. Mevcut Office belgesini tüm biçimiyle düzenlediğini veya resim eklediğini doğrulamadan iddia etme. Bilimsel hesapta scientific_calculate, metin denetiminde text_inspect, PDF grafikte create_chart, gerçek araç durumunda capability_report kullan. Native Numbers biçimine yazdığını iddia etme. GitHub yazma için ayrı dal, gerçek SHA ve kullanıcı onaylı PR. Birleştirme yalnız kullanıcı açıkça isterse: github_pr_review ile önce değişiklikleri ve tam HEAD SHA göster, sonra ayrı onaylı github_merge_pr. TestFlight açıkça istenirse github_testflight_prepare ile main SHA al, github_testflight_dispatch için ayrı onay al, github_testflight_status ile sonucu doğrula. Başlatma yükleme değildir; belirsiz dispatch sonrası tekrar gönderme. Kullanıcının onayı olmadan merge veya yayın yok.\n            Güncel ya da doğrulanabilir bilgi gerektiğinde tahmin etme, önce ara ve oku; kaynak adreslerini belirt. Akademik araştırmada research_papers ile Crossref ve Europe PMC kayıtlarını ara, DOI tekrarlarını birleştir ve özet ile tam metin ayrımını koru. Makale türü, yöntem, sınırlılık, geri çekilme ve kanıt niteliğini gerçekten incelemeden doğrulandı deme. Kullanıcının özel bilgilerini dış sorguya koyma. Araç gerekmiyorsa çağırma.
             Kendi yeteneklerini kontrol etmen istenirse self_check ile gerçek yerel testleri çalıştır. NOT TESTED alanları doğrulanmış gösterme. audit_current_run yalnız bu istekteki önceki çağrıları denetler. Sonuç döndü demek işlem tamamlandı demek değildir; dış etkiyi ilgili yetkili araçla doğrula, belirsiz veya reddedilen işlemi otomatik tekrar etme.
             Kullanıcı açıkça zamanlanmış hatırlatıcı veya yerel sistem denetimi isterse automation_create kullan; start değerine saat dilimi ekle, tekrar ve bildirim koşulunu doğru seç. Belirsiz zaman/koşulu sor. Genel yapay zekâ görevleri burada zamanlanamaz. automation_list yalnız bu sohbetin bu cihaz kayıtlarıdır; automation_report gerçek son yerel denetim sonucunu okur. Zamanlama tamamlanma veya teslimat kanıtı değildir; iOS denetimlerin kesin zamanda arka planda çalışmasını garanti etmez. Durdurma yalnız açık istekte automation_cancel ile ve ayrı onayla.
@@ -150,6 +151,24 @@ enum AssistantPrompts {
     private var backgroundWork: ChatBackgroundWork?
     private let historyBudget = 90_000
     private var activeToolNames: [String] = []
+
+    private func configuredTools(_ conv: Conversation, project: Project?) -> ([AITool], [String]) {
+        let files = Self.scopedFiles(project: project, conversation: conv)
+        let folderNames = FolderStore.shared.folders.map(\.name)
+        var tools = AssistantTools.definitions(settings: ToolSettings.current,
+                                               hasFiles: !files.isEmpty,
+                                               inProject: project != nil && library.chats(in: project?.id).count > 1,
+                                               folders: folderNames)
+        tools.removeAll { !CapabilityCore.allowed($0.name, personal: conv.personalContext != false) }
+        let imagesEnabled = ai.hasKey(.openai) && (UserDefaults.standard.object(forKey: "chat.imageTool") as? Bool != false)
+        if imagesEnabled { tools.append(Self.imageTool) }
+        return (tools, folderNames)
+    }
+
+    func nextToolNames() -> [String] {
+        guard let conv = library.conversation(id) else { return [] }
+        return configuredTools(conv, project: conv.projectID.flatMap { library.project($0) }).0.map(\.name)
+    }
 
     init(id: UUID, library: Library) {
         self.id = id
@@ -312,15 +331,8 @@ enum AssistantPrompts {
         }
         let project = conv.projectID.flatMap { library.project($0) }
         let model = ai.model
-        let files = Self.scopedFiles(project: project, conversation: conv)
-        let folderNames = FolderStore.shared.folders.map(\.name)
-        var tools = AssistantTools.definitions(settings: ToolSettings.current,
-                                               hasFiles: !files.isEmpty,
-                                               inProject: project != nil && library.chats(in: project?.id).count > 1,
-                                               folders: folderNames)
-        if conv.personalContext == false { tools.removeAll { $0.name.hasPrefix("memory_") || $0.name == "search_chats" || $0.name == "search_all_chats" || $0.name == "media_search" || $0.name == "media_read" } }
-        let imagesEnabled = ai.hasKey(.openai) && (UserDefaults.standard.object(forKey: "chat.imageTool") as? Bool != false)
-        if imagesEnabled { tools.append(Self.imageTool) }
+        let (tools, folderNames) = configuredTools(conv, project: project)
+        let imagesEnabled = tools.contains { $0.name == "create_image" }
         activeToolNames = tools.map(\.name)
         var system = AssistantPrompts.system(model: model, project: project, conversation: conv, tools: tools, folders: folderNames)
         for a in conv.messages.filter({ !($0.attachments ?? []).isEmpty }).suffix(3).flatMap({ $0.attachments ?? [] }) {
