@@ -119,6 +119,28 @@ enum AssistantPrompts {
     @Published var status = ""
     @Published private(set) var streaming = ""
     @Published private(set) var liveTools: [ToolRecord] = []
+    // Memory only. One independent composer per conversation, retained across navigation.
+    @Published var draftText = ""
+    @Published var draftFiles: [Attachment] = []
+    @Published var editingID: UUID?
+    @Published var importingMedia = false
+    @Published var importNotice = ""
+    private var ownedImports = Set<UUID>()
+
+    func attach(_ file: Attachment, imported: Bool) {
+        guard !draftFiles.contains(where: { $0.id == file.id }) else { return }
+        draftFiles.append(file)
+        if imported { ownedImports.insert(file.id) }
+    }
+
+    func detach(_ file: Attachment) {
+        draftFiles.removeAll { $0.id == file.id }
+        if ownedImports.remove(file.id) != nil { FileStore.remove([file]) }
+    }
+
+    @Published private(set) var unsavedReply: ChatMessage?
+    private var expectedTail: ChatMessage?
+    private var replacing: UUID?
     private var pictureAttempted = false
     private var generatedFiles: [Attachment] = []
 
@@ -136,17 +158,24 @@ enum AssistantPrompts {
 
     // MARK: Eylemler
 
-    func send(_ text: String, attachments: [Attachment]) {
+    @discardableResult
+    func send(_ text: String, attachments: [Attachment]) -> UUID? {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !query.isEmpty || !attachments.isEmpty else { return }
-        guard WorkspaceStore.shared.error == nil else { status = "iCloud çalışma alanı bağlı değil."; return }
-        guard ai.isReady else { status = ai.readinessHint; return }
+        guard !busy, !importingMedia, unsavedReply == nil, !query.isEmpty || !attachments.isEmpty else { return nil }
+        guard WorkspaceStore.shared.error == nil else { status = "iCloud çalışma alanı bağlı değil."; return nil }
+        guard ai.isReady else { status = ai.readinessHint; return nil }
+        let message = ChatMessage(role: "USER", text: query, attachments: attachments.isEmpty ? nil : attachments)
         library.update(id) { c in
-            c.messages.append(ChatMessage(role: "USER", text: query, attachments: attachments.isEmpty ? nil : attachments))
+            c.messages.append(message)
             c.updatedAt = Date()
         }
-        guard library.conversation(id)?.messages.last?.text == query else { status = library.loadError; return }
+        guard library.conversation(id)?.messages.last?.id == message.id else {
+            status = library.loadError.isEmpty ? "Mesaj kaydedilemedi. Taslak korundu." : library.loadError
+            return nil
+        }
+        ownedImports.subtract(attachments.map(\.id))
         start()
+        return message.id
     }
 
     // The source must still be the newest assistant message. Persist draft and user
@@ -161,7 +190,7 @@ enum AssistantPrompts {
     }
 
     func saveInterfaceDraft(messageID: UUID, panelID: String, draft: InterfaceDraft) {
-        guard !busy, let panel = interfacePanel(messageID: messageID, panelID: panelID), panel.hasInputs else { return }
+        guard !busy, unsavedReply == nil, let panel = interfacePanel(messageID: messageID, panelID: panelID), panel.hasInputs else { return }
         let normalized = panel.normalized(draft)
         guard library.conversation(id)?.messages.last?.interfaceDrafts?[panelID] != normalized else { return }
         library.update(id) { c in
@@ -177,7 +206,7 @@ enum AssistantPrompts {
 
     @discardableResult
     func submitInterface(messageID: UUID, panelID: String, actionID: String, draft: InterfaceDraft) -> Bool {
-        guard !busy, let panel = interfacePanel(messageID: messageID, panelID: panelID) else { return false }
+        guard !busy, unsavedReply == nil, let panel = interfacePanel(messageID: messageID, panelID: panelID) else { return false }
         guard WorkspaceStore.shared.error == nil else { status = "iCloud çalışma alanı bağlı değil."; return false }
         guard ai.isReady else { status = ai.readinessHint; return false }
         let normalized = panel.normalized(draft)
@@ -200,38 +229,49 @@ enum AssistantPrompts {
     }
 
     /// Kullanıcı mesajını değiştirir, ondan sonraki her şeyi siler ve yanıtı yeniden üretir.
-    func edit(_ messageID: UUID, text: String) {
+    @discardableResult
+    func edit(_ messageID: UUID, text: String) -> Bool {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !query.isEmpty else { return }
-        guard ai.isReady else { status = ai.readinessHint; return }
-        library.update(id) { c in
-            guard let i = c.messages.firstIndex(where: { $0.id == messageID }), c.messages[i].role == "USER" else { return }
+        guard !busy, unsavedReply == nil, !query.isEmpty else { return false }
+        guard ai.isReady else { status = ai.readinessHint; return false }
+        guard library.conversation(id)?.messages.contains(where: { $0.id == messageID && $0.role == "USER" }) == true else {
+            status = "Düzenlenen mesaj bulunamadı. Taslak korundu."
+            return false
+        }
+        guard library.commitChat(id, { c in
+            guard let i = c.messages.firstIndex(where: { $0.id == messageID }) else { return }
             c.messages[i].text = query
-            if i + 1 < c.messages.count { c.messages.removeSubrange((i + 1)..<c.messages.count) }
+            c.messages.removeSubrange((i + 1)..<c.messages.count)
             c.updatedAt = Date()
+        }) else {
+            status = library.loadError.isEmpty ? "Düzenleme kaydedilemedi." : library.loadError
+            return false
         }
         start()
+        return true
     }
 
-    /// Son yanıtı atıp aynı mesaja yeniden cevap üretir (hata sonrası "tekrar dene" de budur).
     func retry() {
-        guard !busy else { return }
+        guard !busy, unsavedReply == nil, let chat = library.conversation(id),
+              let tail = chat.messages.last else { return }
         guard ai.isReady else { status = ai.readinessHint; return }
-        library.update(id) { c in
-            if c.messages.last?.role == "AI" { c.messages.removeLast() }
-        }
-        guard library.conversation(id)?.messages.last?.role == "USER" else { return }
-        start()
+        guard WorkspaceStore.shared.error == nil else { status = "Çalışma alanı bağlı değil."; return }
+        if tail.role == "AI" {
+            guard chat.messages.dropLast().last?.role == "USER" else { status = "Önceki soru bulunamadı."; return }
+            start(replacing: tail.id)
+        } else if tail.role == "USER" { start() }
     }
 
     func deleteMessage(_ messageID: UUID) {
-        guard !busy else { return }
+        guard !busy, unsavedReply == nil else { return }
         library.update(id) { c in c.messages.removeAll { $0.id == messageID } }
     }
 
     func stop() { task?.cancel() }
 
-    private func start() {
+    private func start(replacing previous: UUID? = nil) {
+        replacing = previous
+        expectedTail = library.conversation(id)?.messages.last
         busy = true
         status = ""
         streaming = ""
@@ -256,8 +296,20 @@ enum AssistantPrompts {
 
     private func generate() async {
         var succeeded = false
-        defer { backgroundWork?.finish(success: succeeded); backgroundWork = nil; busy = false; streaming = ""; liveTools = []; task = nil }
-        guard let conv = library.conversation(id) else { return }
+        defer {
+            backgroundWork?.finish(success: succeeded)
+            backgroundWork = nil
+            if unsavedReply == nil { expectedTail = nil; replacing = nil }
+            busy = false
+            streaming = ""
+            liveTools = []
+            task = nil
+        }
+        guard var conv = library.conversation(id) else { return }
+        if let replacing {
+            guard conv.messages.last?.id == replacing else { return }
+            conv.messages.removeLast()
+        }
         let project = conv.projectID.flatMap { library.project($0) }
         let model = ai.model
         let files = Self.scopedFiles(project: project, conversation: conv)
@@ -278,11 +330,13 @@ enum AssistantPrompts {
         system += imagesEnabled ? "\nGörsel üretim aracı create_image etkin. Kullanıcı açıkça resim, portre, sahne veya düzenleme istediğinde kullan. Önceki yetenek beyanları eskimiş olabilir. Sıradan anlatıda veya yalnız yetenek sorusunda çağırma. Her mesajda en fazla bir üretim. Görseli uygulama gösterir, sahte bağlantı verme." : "\nGörsel üretimi için Araçlar > Görsel üretimi ve OpenAI anahtarı gerekir."
         let history = Self.history(from: conv.messages, budget: historyBudget)
         if UserDefaults.standard.object(forKey: ContextCore.recallKey) as? Bool ?? true {
-            let archive = ConversationContext.archive(conv, excludingRecent: history.count)
+            let archive = await ConversationContext.archive(conv, excludingRecent: history.count)
+            guard !Task.isCancelled else { return }
             if !archive.isEmpty { system += "\n\n" + archive }
         }
         if ToolSettings.current.files && UserDefaults.standard.bool(forKey: ContextCore.projectRecallKey) && conv.personalContext != false && conv.projectID != nil {
-            let matches = ConversationContext.projectArchive(conv, chats: library.chats(in: conv.projectID))
+            let matches = await ConversationContext.projectArchive(conv, chats: library.chats(in: conv.projectID))
+            guard !Task.isCancelled else { return }
             if !matches.isEmpty { system += "\n\n" + matches }
         }
         system += "\n\nİlk elden geçmiş mesajı incelemek için chat_search_current ve chat_read_message; yeteneklerini gerçek etkin araç listesiyle görmek için capability_report; matematik için scientific_calculate; PDF grafik için create_chart. Token sorularında usage_report; büyük dosya içinde ilgili ifade için list_files ve search_file kullan. Apple Takvim veya Anımsatıcılar işlemlerini yalnız kullanıcının açık isteği üzerine etkin apple_calendar_/apple_reminder_ araçlarıyla yap; kaydetme belirsizse aynı kaydı tekrar oluşturma. Araç etkin değilse kullanıyormuş gibi yapma."
@@ -303,7 +357,7 @@ enum AssistantPrompts {
             try Task.checkCancellation()
             let memoryNotice = await preserveRequestedMemory(conversation: conv)
             try Task.checkCancellation()
-            appendReply(reply + memoryNotice, model: model)
+            guard appendReply(reply + memoryNotice, model: model) else { return }
             for a in conv.messages.last(where: { $0.role == "USER" })?.attachments ?? [] {
                 do { try MediaArchive.record(a, text: reply, model: model) }
                 catch { status = "Yanıt kaydedildi; medya analiz arşivi güncellenemedi." }
@@ -313,14 +367,15 @@ enum AssistantPrompts {
             Task { [weak self] in await self?.autoTitle() }
         } catch is CancellationError {
             let partial = streaming.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !partial.isEmpty || !generatedFiles.isEmpty { appendReply(partial + " [durduruldu]", model: model) }
+            if replacing == nil && (!partial.isEmpty || !generatedFiles.isEmpty) {
+                guard appendReply(partial + " [durduruldu]", model: model) else { return }
+            }
             status = "Durduruldu."
         } catch {
             let partial = streaming.trimmingCharacters(in: .whitespacesAndNewlines)
-            if backgroundWork?.silentTimeExpired == true && !partial.isEmpty {
-                appendReply(partial + " [durduruldu]", model: model)
-            } else if !generatedFiles.isEmpty {
-                appendReply("Ek oluşturuldu. Yanıt metni tamamlanamadı.", model: model)
+            if replacing == nil && (!partial.isEmpty || !generatedFiles.isEmpty) {
+                let fragment = partial.isEmpty ? "Ek oluşturuldu. Yanıt metni tamamlanamadı." : partial
+                guard appendReply(fragment + " [durduruldu]", model: model) else { return }
             }
             status = backgroundWork?.silentTimeExpired == true
                 ? "Arka plan süresi doldu. İstek otomatik tekrarlanmadı. " + error.localizedDescription
@@ -328,7 +383,7 @@ enum AssistantPrompts {
         }
     }
 
-    private func appendReply(_ text: String, model: String) {
+    private func appendReply(_ text: String, model: String) -> Bool {
         let records = liveTools.map { r -> ToolRecord in
             var r = r
             if r.running {
@@ -338,12 +393,49 @@ enum AssistantPrompts {
             r.running = false
             return r
         }
-        library.update(id) { c in
-            c.messages.append(ChatMessage(role: "AI", text: text, model: model, attachments: generatedFiles.isEmpty ? nil : generatedFiles, tools: records.isEmpty ? nil : records))
-            c.updatedAt = Date()
-        }
+        let response = ChatMessage(role: "AI", text: text, model: model,
+                                   attachments: generatedFiles.isEmpty ? nil : generatedFiles, tools: records.isEmpty ? nil : records)
+        if saveResponse(response) { return true }
+        unsavedReply = response
+        return false
     }
 
+    // A storage retry must never enter the agent loop or repeat tools.
+    private func saveResponse(_ response: ChatMessage) -> Bool {
+        guard let chat = library.conversation(id), let expectedTail else {
+            status = "Sohbet bulunamadı. Yanıt kaydedilemedi."
+            return false
+        }
+        let plan = ReplyCommit.plan(messages: chat.messages, expected: expectedTail, replacing: replacing, response: response)
+        if plan == .alreadySaved { return true }
+        guard plan != .conflict else {
+            status = "Sohbet değişti. Yanıt eklenmedi. Metni kopyalayabilirsin."
+            return false
+        }
+        let saved = library.commitChat(id) { c in
+            if plan == .replace { c.messages.removeLast() }
+            c.messages.append(response)
+            c.updatedAt = Date()
+        }
+        if !saved { status = library.loadError.isEmpty ? "Yanıt kaydedilemedi." : library.loadError }
+        return saved
+    }
+
+    func retryStorage() {
+        guard !busy, let response = unsavedReply, saveResponse(response) else { return }
+        unsavedReply = nil
+        expectedTail = nil
+        replacing = nil
+        status = "Yanıt kaydedildi."
+    }
+
+    func discardUnsaved() {
+        guard !busy else { return }
+        unsavedReply = nil
+        expectedTail = nil
+        replacing = nil
+        status = ""
+    }
 
     private struct MemoryCandidate: Decodable {
         let key: String
@@ -535,7 +627,7 @@ enum AssistantPrompts {
             liveTools.append(ToolRecord(callID: call.id, name: call.name, summary: call.name == "create_image" ? "OpenAI · Görsel" : AssistantTools.summary(call), running: true))
             return
         }
-        guard let i = liveTools.firstIndex(where: { $0.callID == call.id }) else { return }
+        guard let i = liveTools.lastIndex(where: { $0.callID == call.id && $0.running }) else { return }
         backgroundWork?.didCompleteTool()
         liveTools[i].running = false
         let outcome = ToolAudit.status(result, tool: call.name)

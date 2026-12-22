@@ -34,6 +34,38 @@ enum RelevanceSearch {
     private static func matches(_ a: String, _ b: String) -> Bool {
         a == b || (min(a.count,b.count) >= 5 && (a.hasPrefix(b) || b.hasPrefix(a)))
     }
+    /// Choose a contiguous passage before ranking. Keep original indices and
+    /// characters, including Turkish accents. Never embed the entire archive.
+    static func passage(_ text: String, terms: Set<String>, limit: Int) -> String {
+        guard limit >= 32, !terms.isEmpty else { return ContextCore.excerpt(text, limit: limit) }
+        guard text.index(text.startIndex, offsetBy: limit, limitedBy: text.endIndex) != nil,
+              text.count > limit else { return text }
+        let width = limit - 4
+        let overlap = width / 4
+        var start = text.startIndex
+        var best: Range<String.Index>?
+        var bestScore = 0
+        while start < text.endIndex {
+            let end = text.index(start, offsetBy: width, limitedBy: text.endIndex) ?? text.endIndex
+            let words = tokens(String(text[start..<end]))
+            var score = 0
+            for term in terms {
+                if words.contains(term) { score += 3 }
+                else if words.contains(where: { matches(term, $0) }) { score += 2 }
+            }
+            if score > bestScore {
+                best = start..<end
+                bestScore = score
+                if score == terms.count * 3 { break }
+            }
+            if end == text.endIndex { break }
+            start = text.index(end, offsetBy: -overlap)
+        }
+        guard let best else { return ContextCore.excerpt(text, limit: limit) }
+        return (best.lowerBound == text.startIndex ? "" : "… ")
+            + String(text[best]) + (best.upperBound == text.endIndex ? "" : " …")
+    }
+
     static func rank(query: String, texts: [String], semantic: Bool = false) -> [Int] {
         let q = String(query.prefix(2000)).trimmingCharacters(in: .whitespacesAndNewlines)
         if q.isEmpty { return Array(texts.indices) }

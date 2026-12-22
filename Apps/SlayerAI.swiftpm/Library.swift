@@ -339,10 +339,16 @@ enum FileStore {
     }
 
     func update(_ id: UUID, _ change: (inout Conversation) -> Void) {
-        guard let i = conversations.firstIndex(where: { $0.id == id }) else { return }
+        _ = commitChat(id, change)
+    }
+
+    func commitChat(_ id: UUID, _ change: (inout Conversation) -> Void) -> Bool {
+        guard let i = conversations.firstIndex(where: { $0.id == id }) else { return false }
         var c = conversations[i]
         change(&c)
-        if save(c) { conversations[i] = c }
+        guard save(c) else { return false }
+        conversations[i] = c
+        return true
     }
 
     func rename(_ id: UUID, to title: String) {
