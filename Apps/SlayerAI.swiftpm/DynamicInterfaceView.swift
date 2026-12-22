@@ -46,6 +46,8 @@ private struct DynamicInterfaceView: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var sending = false
     @State private var feedback = ""
+    @State private var remoteConflict = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(panel: DynamicInterface, sourceID: UUID?, saved: InterfaceDraft?, active: Bool,
          onDraft: @escaping (InterfaceDraft) -> Void, onSend: @escaping (String, InterfaceDraft) -> Bool) {
@@ -59,29 +61,47 @@ private struct DynamicInterfaceView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 10) {
-                Rectangle().fill(AssistantTheme.accent).frame(width: 3)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: panel.hasSubmission ? "slider.horizontal.3" : "chart.bar.xaxis")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(AssistantTheme.accent).padding(.top, 3)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: panel.title).font(.title3.weight(.semibold))
+                    Text(verbatim: panel.title).font(.headline.weight(.semibold))
                     if let subtitle = panel.subtitle, !subtitle.isEmpty {
-                        Text(verbatim: subtitle).font(.subheadline).foregroundStyle(.secondary)
+                        Text(verbatim: subtitle).font(.caption).foregroundStyle(AssistantTheme.dim)
                     }
                 }
                 Spacer(minLength: 0)
-                Image(systemName: panel.hasSubmission ? "switch.2" : "chart.xyaxis.line")
-                    .foregroundStyle(AssistantTheme.accent)
-                    .accessibilityHidden(true)
             }
             .fixedSize(horizontal: false, vertical: true)
 
-            ForEach(panel.blocks) { b in
-                block(b)
+            ForEach(Array(panel.displayGroups.enumerated()), id: \.offset) { _, group in
+                if group.first?.kind == .metric {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 230 : 108), spacing: 7)], alignment: .leading, spacing: 7) {
+                        ForEach(group) { b in block(b) }
+                    }
+                } else {
+                    ForEach(group) { b in block(b) }
+                }
             }
             if panel.hasSubmission {
                 if active {
                     if let reason = panel.validationError(draft) {
                         Text(verbatim: reason).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if remoteConflict {
+                        Text("Diğer cihazda taslak değişti. Bu ekrandaki seçimler korunuyor; hangi taslağı kullanacağını seç.")
+                            .font(.caption).foregroundStyle(.orange)
+                        HStack {
+                            Button("iCloud taslağı") {
+                                remoteConflict = false
+                                draft = panel.normalized(saved ?? InterfaceDraft())
+                            }.buttonStyle(.bordered)
+                            Button("Yerel taslağı sakla") {
+                                remoteConflict = false
+                                onDraft(draft)
+                            }.buttonStyle(.bordered)
+                        }
                     }
                     if !feedback.isEmpty {
                         Text(verbatim: feedback).font(.caption).foregroundStyle(.orange)
@@ -94,7 +114,7 @@ private struct DynamicInterfaceView: View {
                             } label: {
                                 Label("Temizle", systemImage: "arrow.counterclockwise").font(.caption)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.borderless)
                             .disabled(sending)
                             Button {
                                 if let sourceID, let action = panel.availableActions.first,
@@ -105,13 +125,14 @@ private struct DynamicInterfaceView: View {
                             } label: {
                                 Label("Seçimi kopyala", systemImage: "doc.on.doc").font(.caption)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.borderless)
                             .disabled(sending || panel.validationError(draft) != nil)
                         }
                     }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 250 : 150), spacing: 8)], spacing: 8) {
                     ForEach(panel.availableActions) { action in
                         Button {
-                            guard active, !sending,
+                            guard active, !sending, !remoteConflict,
                                   action.requiresValid == false || panel.validationError(draft) == nil else { return }
                             sending = true
                             saveTask?.cancel()
@@ -120,14 +141,19 @@ private struct DynamicInterfaceView: View {
                                 feedback = "Gönderilemedi; sohbetin, bağlantının ve modelin hazır olduğunu kontrol et."
                             }
                         } label: {
-                            Label(action.label, systemImage: "arrow.up.right")
+                            Text(verbatim: action.label)
                                 .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
+                                .multilineTextAlignment(.center)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(AssistantTheme.accent)
-                        .foregroundStyle(.black)
-                        .disabled(sending || (action.requiresValid != false && panel.validationError(draft) != nil))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(action.id == panel.availableActions.first?.id ? Color.black : AssistantTheme.accent)
+                        .background(action.id == panel.availableActions.first?.id ? AssistantTheme.accent : AssistantTheme.field, in: RoundedRectangle(cornerRadius: 11))
+                        .disabled(sending || remoteConflict || (action.requiresValid != false && panel.validationError(draft) != nil))
+                        .opacity(sending || remoteConflict || (action.requiresValid != false && panel.validationError(draft) != nil) ? 0.48 : 1)
+                    }
                     }
                 } else {
                     Label("Salt okunur ekran", systemImage: "lock")
@@ -137,10 +163,10 @@ private struct DynamicInterfaceView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.black.opacity(0.19), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AssistantTheme.accent.opacity(0.24)))
+        .background(AssistantTheme.panel, in: RoundedRectangle(cornerRadius: 17))
+        .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(AssistantTheme.dim.opacity(0.16)))
         .onChange(of: draft) { _, next in
-            guard active, !sending else { return }
+            guard active, !sending, !remoteConflict, next != panel.normalized(saved ?? InterfaceDraft()) else { return }
             saveTask?.cancel()
             saveTask = Task { @MainActor in
                 do { try await Task.sleep(nanoseconds: 550_000_000) } catch { return }
@@ -148,12 +174,24 @@ private struct DynamicInterfaceView: View {
                 onDraft(next)
             }
         }
+        .onChange(of: saved) { old, next in
+            let previous = panel.normalized(old ?? InterfaceDraft())
+            let incoming = panel.normalized(next ?? InterfaceDraft())
+            if draft == incoming { remoteConflict = false; return }
+            saveTask?.cancel()
+            if draft == previous || !active {
+                remoteConflict = false
+                draft = incoming
+            } else {
+                remoteConflict = true
+            }
+        }
         .onChange(of: active) { _, isActive in
             if !isActive { saveTask?.cancel(); sending = false }
         }
         .onDisappear {
             saveTask?.cancel()
-            if active && !sending && draft != panel.normalized(saved ?? InterfaceDraft()) { onDraft(draft) }
+            if active && !sending && !remoteConflict && draft != panel.normalized(saved ?? InterfaceDraft()) { onDraft(draft) }
         }
     }
 
@@ -167,29 +205,32 @@ private struct DynamicInterfaceView: View {
         case .metric:
             let v = b.value ?? 0, lo = b.min ?? 0, hi = b.max ?? 0
             let fraction = hi > lo ? min(1, max(0, (v-lo)/(hi-lo))) : 0
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(verbatim: b.label).font(.subheadline.weight(.medium)).foregroundStyle(tone(b.tone))
-                    Spacer()
-                    Text(verbatim: "\(DynamicInterface.numberLabel(v)) / \(DynamicInterface.numberLabel(hi))" + (b.unit.map { " " + $0 } ?? ""))
-                        .font(.subheadline.monospacedDigit())
-                }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: b.label).font(.caption.weight(.semibold)).foregroundStyle(tone(b.tone))
+                Text(verbatim: "\(DynamicInterface.numberLabel(v)) / \(DynamicInterface.numberLabel(hi))" + (b.unit.map { " " + $0 } ?? ""))
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.primary.opacity(0.10))
                         Capsule().fill(tone(b.tone)).frame(width: geo.size.width * CGFloat(fraction))
                     }
-                }.frame(height: 7).accessibilityHidden(true)
-                if let detail = b.detail { Text(verbatim: detail).font(.caption).foregroundStyle(.secondary) }
+                }.frame(height: 4).accessibilityHidden(true)
+                if let detail = b.detail { Text(verbatim: detail).font(.caption2).foregroundStyle(AssistantTheme.dim) }
             }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(tone(b.tone).opacity(0.075), in: RoundedRectangle(cornerRadius: 10))
         case .choices:
             choiceGroup(b)
         case .text:
             VStack(alignment: .leading, spacing: 6) {
                 fieldHeader(b)
                 TextField(b.placeholder ?? "Yaz…", text: textBinding(b.id, limit: 8000), axis: .vertical)
-                    .lineLimit(2...8)
-                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...6)
+                    .textFieldStyle(.plain)
+                    .padding(10)
+                    .background(AssistantTheme.field, in: RoundedRectangle(cornerRadius: 10))
                     .disabled(!active || sending)
                     .accessibilityLabel(Text(verbatim: b.label))
             }
@@ -273,10 +314,12 @@ private struct DynamicInterfaceView: View {
         return VStack(alignment: .leading, spacing: 8) {
             fieldHeader(b)
             if b.scheduleStart != nil {
-                Text("Saatler tahmini; seçili sıra üzerinden hesaplanır.").font(.caption).foregroundStyle(.secondary)
+                Text("Saatler tahmini · seçili sıraya göre").font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(options) { option in
-                choice(option, block: b, index: selected.firstIndex(of: option.id), window: windows[option.id])
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 375 : 310), spacing: 8, alignment: .top)], alignment: .leading, spacing: 8) {
+                ForEach(options) { option in
+                    choice(option, block: b, index: selected.firstIndex(of: option.id), window: windows[option.id])
+                }
             }
             if b.ordered == true && !selected.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -315,7 +358,7 @@ private struct DynamicInterfaceView: View {
                 draft.selections[b.id] = values
             } label: {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: selected ? "checkmark.square.fill" : "square")
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 19)).foregroundStyle(selected ? AssistantTheme.accent : Color.secondary)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 5) {
@@ -327,7 +370,7 @@ private struct DynamicInterfaceView: View {
                                 Text("#\(index+1)").font(.caption.monospaced()).foregroundStyle(AssistantTheme.accent)
                             }
                         }
-                        if let detail = o.detail { Text(verbatim: detail).font(.subheadline).fixedSize(horizontal: false, vertical: true) }
+                        if let detail = o.detail { Text(verbatim: detail).font(.footnote).foregroundStyle(AssistantTheme.dim).fixedSize(horizontal: false, vertical: true) }
                         if let note = o.note { Text(verbatim: note).font(.caption).foregroundStyle(.secondary) }
                         if o.risk != nil || o.durationMin != nil {
                             HStack {
@@ -343,8 +386,8 @@ private struct DynamicInterfaceView: View {
                         if let reason = o.disabledReason { Text(verbatim: reason).font(.caption).foregroundStyle(.orange) }
                     }
                 }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(selected ? AssistantTheme.accent.opacity(0.09) : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? AssistantTheme.accent.opacity(0.8) : Color.primary.opacity(0.13)))
+                    .background(selected ? AssistantTheme.accent.opacity(0.10) : AssistantTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? AssistantTheme.accent.opacity(0.75) : AssistantTheme.dim.opacity(0.13)))
                     .contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .disabled(!active || sending || o.disabledReason != nil)
@@ -355,8 +398,9 @@ private struct DynamicInterfaceView: View {
                     TextField("Mesaj…", text: Binding(get: { draft.messages[b.id]?[o.id] ?? "" }, set: {
                         draft.messages[b.id, default: [:]][o.id] = String($0.prefix(3000))
                     }), axis: .vertical)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...5)
+                    .textFieldStyle(.plain)
+                    .padding(9).background(AssistantTheme.field, in: RoundedRectangle(cornerRadius: 9))
                     .disabled(!active || sending)
                     .accessibilityLabel(Text(verbatim: prompt))
                 }.padding(.leading, 28)

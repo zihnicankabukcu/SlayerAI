@@ -17,7 +17,7 @@ struct MarkdownView: View {
 
     var body: some View {
         let blocks = Self.parse(text)
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 view(for: block)
             }
@@ -31,9 +31,10 @@ struct MarkdownView: View {
         case .heading(let level, let t):
             Text(Self.inline(t))
                 .font(Self.headingFont(level))
-                .padding(.top, 4)
+                .foregroundStyle(level == 1 ? AssistantTheme.accent : Color.primary)
+                .padding(.top, level <= 2 ? 9 : 4)
         case .paragraph(let t):
-            Text(Self.inline(t)).lineSpacing(4)
+            Text(Self.inline(t)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
         case .bullet(let level, let marker, let t):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(marker).foregroundStyle(.secondary).frame(minWidth: 14, alignment: .trailing)
@@ -44,25 +45,30 @@ struct MarkdownView: View {
             CodeBlock(lang: lang, code: t)
         case .quote(let t):
             HStack(spacing: 10) {
-                Rectangle().fill(Color.secondary.opacity(0.6)).frame(width: 3)
-                Text(Self.inline(t)).foregroundStyle(.secondary).lineSpacing(3)
+                Capsule().fill(AssistantTheme.accent.opacity(0.6)).frame(width: 3)
+                Text(Self.inline(t)).foregroundStyle(.primary).lineSpacing(3)
             }
             .fixedSize(horizontal: false, vertical: true)
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AssistantTheme.panel, in: RoundedRectangle(cornerRadius: 10))
         case .table(let rows):
             ScrollView(.horizontal, showsIndicators: false) {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                         GridRow {
                             ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                Text(Self.inline(cell)).font(index == 0 ? .subheadline.bold() : .subheadline)
+                                Text(Self.inline(cell)).font(index == 0 ? .footnote.bold() : .footnote)
+                                    .foregroundStyle(index == 0 ? AssistantTheme.accent : Color.primary)
+                                    .padding(.vertical, 4)
                             }
                         }
-                        if index == 0 { Divider() }
+                        if index != rows.count - 1 { Divider().gridCellUnsizedAxes(.horizontal) }
                     }
                 }
                 .padding(10)
             }
-            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            .background(AssistantTheme.panel, in: RoundedRectangle(cornerRadius: 12))
         case .rule:
             Divider()
         }

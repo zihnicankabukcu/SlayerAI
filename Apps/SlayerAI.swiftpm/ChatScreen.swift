@@ -35,6 +35,13 @@ private struct ChatBody: View {
     @State private var exportSheet = false
     @State private var mediaSheet = false
     @State private var notice = ""
+    @State private var pickingPhotos = false
+    @State private var followsLatest = true
+    @State private var nearBottom = true
+    @State private var userScrolling = false
+    @State private var refreshing = false
+    @State private var lastRefresh = Date.distantPast
+    @State private var refreshNotice = ""
 
     private var conversation: Conversation? { library.conversation(conversationID) }
     private var messages: [ChatMessage] { conversation?.messages ?? [] }
@@ -51,27 +58,24 @@ private struct ChatBody: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    library.update(conversationID) { $0.personalContext = ($0.personalContext == false) }
+                Menu {
+                    Button {
+                        library.update(conversationID) { $0.personalContext = ($0.personalContext == false) }
+                    } label: {
+                        Label(conversation?.personalContext == false ? "Kişisel bağlamı aç" : "Kişisel bağlamı kapat", systemImage: "brain")
+                    }.disabled(runner.busy)
+                    Button { filesSheet = true } label: { Label("Sohbet dosyaları", systemImage: "doc.on.doc") }
+                    Button { exportSheet = true } label: { Label("Dışa aktar", systemImage: "square.and.arrow.up") }
+                    Button { Task { await refresh() } } label: { Label("Sohbeti yenile", systemImage: "arrow.clockwise") }
+                        .disabled(library.isBusy || refreshing)
                 } label: {
-                    Image(systemName: conversation?.personalContext == false ? "brain.head.profile" : "brain")
+                    Image(systemName: "ellipsis.circle").font(.title3)
                         .foregroundStyle(conversation?.personalContext == false ? .orange : AssistantTheme.accent)
                 }
-                .disabled(runner.busy)
-                .accessibilityLabel(conversation?.personalContext == false ? "Kişisel bağlamı aç" : "Kişisel bağlamı kapat")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { filesSheet = true } label: {
-                    let count = (conversation?.files.count ?? 0)
-                    Image(systemName: count > 0 ? "doc.on.doc.fill" : "doc.on.doc")
-                }
-                .accessibilityLabel("Sohbet dosyaları")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { exportSheet = true } label: { Image(systemName: "square.and.arrow.up") }
-                    .accessibilityLabel("Sohbeti dışa aktar")
+                .accessibilityLabel("Sohbet seçenekleri")
             }
         }
+        .photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: 6, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
@@ -103,7 +107,7 @@ private struct ChatBody: View {
     private var messageList: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 20) {
                     if messages.isEmpty && !runner.busy { emptyState }
                     ForEach(messages) { m in
                         MessageRow(
@@ -117,7 +121,9 @@ private struct ChatBody: View {
                             onInterfaceDraft: { panel, draft in runner.saveInterfaceDraft(messageID: m.id, panelID: panel, draft: draft) },
                             onInterfaceSend: { panel, action, draft in
                                 guard editing == nil, pending.isEmpty else { return false }
-                                return runner.submitInterface(messageID: m.id, panelID: panel, actionID: action, draft: draft)
+                                let sent = runner.submitInterface(messageID: m.id, panelID: panel, actionID: action, draft: draft)
+                                if sent { followsLatest = true }
+                                return sent
                             })
                         .id(m.id)
                     }
@@ -129,21 +135,97 @@ private struct ChatBody: View {
                     }
                     Color.clear.frame(height: 1).id("END")
                 }
-                .padding(.horizontal, 18).padding(.vertical, 14)
+                .padding(.horizontal, 16).padding(.vertical, 16)
                 .frame(maxWidth: 860)
                 .frame(maxWidth: .infinity)
             }
+            .scrollBounceBehavior(.always)
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: messages.count) { _, _ in withAnimation { proxy.scrollTo("END", anchor: .bottom) } }
-            .onChange(of: runner.streaming) { _, _ in proxy.scrollTo("END", anchor: .bottom) }
-            .onChange(of: runner.liveTools.count) { _, _ in proxy.scrollTo("END", anchor: .bottom) }
+            .refreshable { await refresh() }
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                geo.contentSize.height - geo.contentOffset.y - geo.containerSize.height + geo.contentInsets.bottom < 120
+            } action: { _, value in
+                nearBottom = value
+                if userScrolling { followsLatest = value }
+            }
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                geo.contentOffset.y + geo.contentInsets.top < -90
+            } action: { _, pulled in
+                if pulled && userScrolling { Task { await refresh() } }
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .tracking || phase == .interacting || phase == .decelerating {
+                    userScrolling = true
+                    followsLatest = nearBottom
+                } else if phase == .idle && userScrolling {
+                    followsLatest = nearBottom
+                    userScrolling = false
+                }
+            }
+            .onChange(of: messages.count) { _, _ in
+                if followsLatest && !refreshing { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("END", anchor: .bottom) } }
+            }
+            .onChange(of: runner.streaming) { _, _ in
+                if followsLatest && !userScrolling { proxy.scrollTo("END", anchor: .bottom) }
+            }
+            .onChange(of: runner.liveTools.count) { _, _ in
+                if followsLatest && !userScrolling { proxy.scrollTo("END", anchor: .bottom) }
+            }
             .onAppear { proxy.scrollTo("END", anchor: .bottom) }
+            .overlay(alignment: .bottomTrailing) {
+                if !nearBottom {
+                    Button {
+                        followsLatest = true
+                        userScrolling = false
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("END", anchor: .bottom) }
+                    } label: {
+                        Image(systemName: "arrow.down").font(.subheadline.weight(.semibold))
+                            .frame(width: 40, height: 40)
+                            .background(.regularMaterial, in: Circle())
+                            .overlay(Circle().strokeBorder(AssistantTheme.dim.opacity(0.3)))
+                    }
+                    .buttonStyle(.plain).padding(12)
+                    .accessibilityLabel("Son mesaja git")
+                }
+            }
+            .overlay(alignment: .top) {
+                if refreshing || !refreshNotice.isEmpty {
+                    HStack(spacing: 7) {
+                        if refreshing { ProgressView().controlSize(.small) }
+                        Text(refreshing ? "Sohbetler yenileniyor…" : refreshNotice).font(.caption.weight(.medium))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 6)
+                    .allowsHitTesting(false)
+                }
+            }
         }
+    }
+
+    @MainActor private func refresh() async {
+        guard !refreshing, Date().timeIntervalSince(lastRefresh) > 1.5 else { return }
+        lastRefresh = Date()
+        guard !library.isBusy else {
+            refreshNotice = "Yanıt bitince yeniden çek."
+            try? await Task.sleep(for: .seconds(2))
+            if !refreshing { refreshNotice = "" }
+            return
+        }
+        refreshing = true
+        refreshNotice = ""
+        // Allow the local draft debounce to finish before reading the cloud snapshot.
+        try? await Task.sleep(for: .milliseconds(650))
+        let ok = library.refreshWorkspace()
+        refreshing = false
+        refreshNotice = ok ? "Kayıtlar yeniden okundu" : (library.loadError.isEmpty ? "Yenileme şu anda yapılamıyor" : library.loadError)
+        try? await Task.sleep(for: .seconds(2))
+        if !refreshing { refreshNotice = "" }
     }
 
     @ViewBuilder private var liveSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(ai.model.uppercased()).font(.caption2.monospaced().bold()).foregroundStyle(AssistantTheme.accent)
+            Label(ai.model, systemImage: "waveform.path").font(.caption.weight(.semibold)).foregroundStyle(AssistantTheme.accent)
             if !runner.liveTools.isEmpty { ToolChips(tools: runner.liveTools) }
             if runner.streaming.isEmpty {
                 HStack(spacing: 8) {
@@ -155,8 +237,8 @@ private struct ChatBody: View {
                 AssistantMessageContent(text: runner.streaming, streaming: true)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 11)
-        .background(AssistantTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var retryRow: some View {
@@ -217,19 +299,22 @@ private struct ChatBody: View {
             }
 
             HStack(alignment: .bottom, spacing: 10) {
-                Button { importing = true } label: { Image(systemName: "paperclip").font(.system(size: 22)) }
-                    .disabled(editing != nil || runner.busy).accessibilityLabel("Dosya ekle")
-                Button { mediaSheet = true } label: { Image(systemName: "photo.on.rectangle.angled").font(.system(size: 21)) }
-                    .disabled(editing != nil || runner.busy).accessibilityLabel("Arşivden ekle")
-                PhotosPicker(selection: $photoItems, maxSelectionCount: 6, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
-                    Image(systemName: "photo").font(.system(size: 21))
+                Menu {
+                    Button { importing = true } label: { Label("Dosya", systemImage: "paperclip") }
+                    Button { pickingPhotos = true } label: { Label("Fotoğraf veya video", systemImage: "photo") }
+                    Button { mediaSheet = true } label: { Label("Medya arşivi", systemImage: "photo.on.rectangle.angled") }
+                } label: {
+                    Image(systemName: "plus").font(.system(size: 20, weight: .medium))
+                        .frame(width: 38, height: 38)
+                        .background(AssistantTheme.field, in: Circle())
                 }
-                .disabled(editing != nil || runner.busy).accessibilityLabel("Fotoğraf veya video ekle")
+                .disabled(editing != nil || runner.busy)
+                .accessibilityLabel("Ek dosya veya medya")
 
                 TextField("Mesaj yaz…", text: $prompt, axis: .vertical)
                     .lineLimit(1...8)
                     .padding(.horizontal, 14).padding(.vertical, 11)
-                    .background(AssistantTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+                    .background(AssistantTheme.field, in: RoundedRectangle(cornerRadius: 17))
                     .onSubmit(send)
                 if runner.busy {
                     Button { runner.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 34)) }
@@ -244,7 +329,8 @@ private struct ChatBody: View {
         .padding(.horizontal, 16).padding(.vertical, 10)
         .frame(maxWidth: 900)
         .frame(maxWidth: .infinity)
-        .background(.ultraThinMaterial)
+        .background(AssistantTheme.panel)
+        .overlay(alignment: .top) { Rectangle().fill(AssistantTheme.dim.opacity(0.13)).frame(height: 1) }
     }
 
     private var toolsMenu: some View {
@@ -277,6 +363,7 @@ private struct ChatBody: View {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !runner.busy else { return }
         guard ai.isReady else { runner.status = ai.readinessHint; return }
+        followsLatest = true
         if let id = editing {
             guard !text.isEmpty else { return }
             runner.edit(id, text: text)
@@ -336,25 +423,37 @@ private struct MessageRow: View {
     var body: some View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
             HStack {
-                if isUser { Spacer(minLength: 60) }
+                if isUser { Spacer(minLength: 34) }
                 VStack(alignment: .leading, spacing: 8) {
                     if !isUser {
-                        Text((message.model ?? "SLAYER AI").uppercased()).font(.caption2.monospaced().bold()).foregroundStyle(AssistantTheme.accent)
+                        Label(message.model ?? "SLAYER AI", systemImage: "waveform.path").font(.caption.weight(.semibold)).foregroundStyle(AssistantTheme.accent)
                     }
                     if let tools = message.tools, !tools.isEmpty { ToolChips(tools: tools) }
                     if let files = message.attachments, !files.isEmpty { AttachmentStrip(files: files) }
                     if !message.text.isEmpty {
                         if isUser {
-                            Text(verbatim: message.text).lineSpacing(4).textSelection(.enabled)
+                            if let summary = InterfaceSubmissionSummary.parse(message.text) {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    Label(summary.action, systemImage: "checkmark.circle").font(.subheadline.weight(.semibold))
+                                    ForEach(Array(summary.lines.enumerated()), id: \.offset) { _, line in
+                                        Text(verbatim: line).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    DisclosureGroup("Ham gönderim") {
+                                        Text(verbatim: message.text).font(.caption.monospaced()).textSelection(.enabled)
+                                    }.font(.caption).foregroundStyle(AssistantTheme.dim)
+                                }
+                            } else {
+                                Text(verbatim: message.text).lineSpacing(3).textSelection(.enabled)
+                            }
                         } else {
                             AssistantMessageContent(text: message.text, sourceID: message.id, active: interfaceActive, drafts: message.interfaceDrafts ?? [:],
                                                     onDraft: onInterfaceDraft, onSend: onInterfaceSend)
                         }
                     }
                 }
-                .padding(.horizontal, 14).padding(.vertical, 11)
-                .background(isUser ? AssistantTheme.userBubble : AssistantTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-                if !isUser { Spacer(minLength: 30) }
+                .padding(.horizontal, isUser ? 14 : 0).padding(.vertical, isUser ? 10 : 2)
+                .frame(maxWidth: isUser ? nil : .infinity, alignment: .leading)
+                .background(isUser ? AssistantTheme.userBubble : Color.clear, in: RoundedRectangle(cornerRadius: 18))
             }
             actions
         }

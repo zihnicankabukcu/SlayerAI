@@ -176,10 +176,13 @@ enum FileStore {
     private var projectBytes: Data?
     var isBusy: Bool { runners.values.contains { $0.busy } }
 
-    func refreshWorkspace() {
-        guard WorkspaceStore.shared.cloud, !isBusy else { return }
+    @discardableResult
+    func refreshWorkspace() -> Bool {
+        guard !isBusy, WorkspaceStore.shared.error == nil else { return false }
+        guard WorkspaceStore.shared.cloud else { return loadError.isEmpty }
         loaded = false
         load()
+        return loadError.isEmpty
     }
 
     private var dir: URL {
@@ -205,12 +208,13 @@ enum FileStore {
         let oldProjects = projects
         let oldChats = Dictionary(conversations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let oldBytes = chatBytes
-        projects = []; conversations = []; chatBytes = [:]; projectBytes = nil; projectsReadable = true
+        var nextProjects: [Project] = [], nextChats: [Conversation] = []
+        chatBytes = [:]; projectBytes = nil; projectsReadable = true
         var problems: [String] = []
 
         if fm.fileExists(atPath: projectsFile.path) {
-            do { let bytes = try WorkspaceStore.read(projectsFile); projects = try JSONDecoder().decode([Project].self, from: bytes); projectBytes = bytes }
-            catch { projects = oldProjects; projectsReadable = false; problems.append("Proje listesi okunamadı; üzerine yazılmayacak.") }
+            do { let bytes = try WorkspaceStore.read(projectsFile); nextProjects = try JSONDecoder().decode([Project].self, from: bytes); projectBytes = bytes }
+            catch { nextProjects = oldProjects; projectsReadable = false; problems.append("Proje listesi okunamadı; üzerine yazılmayacak.") }
         }
 
         var skipped = 0
@@ -218,7 +222,7 @@ enum FileStore {
             do {
                 let bytes = try WorkspaceStore.read(dir.appendingPathComponent(name))
                 let c = try JSONDecoder().decode(Conversation.self, from: bytes)
-                conversations.append(c); chatBytes[c.id] = bytes
+                nextChats.append(c); chatBytes[c.id] = bytes
             } catch {
                 skipped += 1
                 // An iCloud placeholder may be temporarily unreadable. Keep
@@ -226,12 +230,16 @@ enum FileStore {
                 // bytes so a newer cloud version cannot be overwritten.
                 if let id = UUID(uuidString: String(name.dropLast(5))),
                    let old = oldChats[id], let bytes = oldBytes[id] {
-                    conversations.append(old); chatBytes[id] = bytes
+                    nextChats.append(old); chatBytes[id] = bytes
                 }
             }
         }
         if skipped > 0 { problems.append("\(skipped) sohbet dosyası okunamadı; silinmedi ve üzerine yazılmayacak.") }
 
+        // Publish a complete snapshot instead of momentarily removing the open chat.
+        nextChats.sort { $0.id.uuidString < $1.id.uuidString }
+        if projects != nextProjects { projects = nextProjects }
+        if conversations.sorted(by: { $0.id.uuidString < $1.id.uuidString }) != nextChats { conversations = nextChats }
         if !WorkspaceStore.shared.cloud { migrateLegacyIfNeeded() }
         loadError = problems.joined(separator: " ")
         if problems.isEmpty && !WorkspaceStore.shared.cloud { sweepOrphans() }

@@ -69,12 +69,13 @@ public struct AIEngineSettingsSections: View {
                     Label(engine.loadingModels ? "Yükleniyor…" : "Model listesini yenile", systemImage: "arrow.clockwise")
                 }
                 .disabled(!engine.hasKey(p) || engine.loadingModels)
-                if p == .anthropic {
-                    Picker("Düşünme eforu", selection: $engine.settings.effort) {
-                        Text("Düşük · hızlı, ucuz").tag("low")
-                        Text("Orta").tag("medium")
-                        Text("Yüksek · en akıllı").tag("high")
+                if !engine.reasoningLevels.isEmpty {
+                    Picker("Düşünme eforu", selection: Binding(get: { engine.reasoningSelection }, set: { engine.setReasoningEffort($0) })) {
+                        Text("Otomatik").tag("auto")
+                        ForEach(engine.reasoningLevels, id: \.self) { Text(AIEngine.effortTitle($0)).tag($0) }
                     }
+                } else {
+                    LabeledContent("Düşünme eforu", value: "Otomatik")
                 }
             } header: {
                 Text("Model")

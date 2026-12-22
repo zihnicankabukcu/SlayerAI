@@ -62,6 +62,7 @@ struct ProjectScreen: View {
                     Button(role: .destructive) { confirmDelete = true } label: { Label("Projeyi sil", systemImage: "trash") }
                 }
             }
+            .refreshable { _ = await library.refreshWorkspace() }
             .navigationTitle(project.name)
             .navigationBarTitleDisplayMode(.inline)
             .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
