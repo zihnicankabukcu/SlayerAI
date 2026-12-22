@@ -17,7 +17,16 @@ public struct AIEngineSettingsSections: View {
                 Picker("Sağlayıcı", selection: $engine.settings.provider) {
                     ForEach(AIProvider.allCases) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
+                .disabled(testing)
+                .onChange(of: p) { _ in keyDraft = ""; testResult = "" }
+                .onChange(of: engine.model) { _ in testResult = "" }
+                if p.isGateway {
+                    Label("Sohbet geçmişi, etkin kişisel bağlam ve ekler seçtiğin sağlayıcıya gönderilebilir. Model ve hesap planına göre ücret çıkabilir.", systemImage: "hand.raised")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if p == .oneAI { Text("Ücretsiz tarayıcı kotası API kullanımını kapsamıyor.").font(.footnote) }
+                    if p == .inferway { Text("Sadece ücretsiz kota için Inferway’de anahtarın harcama sınırını Free tier only olarak ayarla.").font(.footnote) }
+                }
             } header: {
                 Text("Yapay zekâ")
             } footer: {
@@ -39,7 +48,7 @@ public struct AIEngineSettingsSections: View {
                     }
                 }
                 .buttonStyle(.borderless)
-                Link(destination: p.keyPage) { Label("\(p.company) anahtar sayfasını aç", systemImage: "arrow.up.right.square") }
+                Link(destination: p.keyPage) { Label(p.isGateway ? "\(p.company) API rehberi" : "\(p.company) anahtar sayfasını aç", systemImage: "arrow.up.right.square") }
             } header: {
                 Text("\(p.company) API anahtarı")
             } footer: {
@@ -48,11 +57,17 @@ public struct AIEngineSettingsSections: View {
 
             Section {
                 let list = engine.catalog(for: p)
+                if p == .inferway {
+                    Button { engine.setModel(AIProvider.inferwayQwen) } label: {
+                        Label("Qwen 4 35B Uncensored", systemImage: engine.model == AIProvider.inferwayQwen ? "checkmark.circle.fill" : "circle")
+                    }
+                }
                 if list.isEmpty {
                     Text(engine.hasKey(p) ? "Model listesi henüz çekilmedi." : "Önce anahtarı kaydet; model listesi otomatik gelir.")
                         .foregroundStyle(.secondary)
                 } else {
                     Picker("Ana model", selection: Binding(get: { engine.model }, set: { engine.setModel($0) })) {
+                        if engine.model.isEmpty { Text("Model seç").tag("") }
                         ForEach(options(list, including: engine.model), id: \.self) { Text($0).tag($0) }
                     }
                     Picker("Yardımcı model", selection: Binding(get: { engine.settings.utilityModels[p.rawValue] ?? "" },
@@ -69,6 +84,10 @@ public struct AIEngineSettingsSections: View {
                     Label(engine.loadingModels ? "Yükleniyor…" : "Model listesini yenile", systemImage: "arrow.clockwise")
                 }
                 .disabled(!engine.hasKey(p) || engine.loadingModels)
+                if p.isGateway && !engine.model.isEmpty {
+                    Toggle("Bu modelde araçları kullan", isOn: $engine.toolsEnabled)
+                    Text("Yalnızca araç çağrılarını destekleyen modellerde aç. Araç sonuçları da sağlayıcıya gider.").font(.caption).foregroundStyle(.secondary)
+                }
                 if !engine.reasoningLevels.isEmpty {
                     Picker("Düşünme eforu", selection: Binding(get: { engine.reasoningSelection }, set: { engine.setReasoningEffort($0) })) {
                         Text("Otomatik").tag("auto")
@@ -86,7 +105,13 @@ public struct AIEngineSettingsSections: View {
             Section {
                 Button(testing ? "Test ediliyor…" : "Bağlantıyı test et") {
                     testing = true; testResult = ""
-                    Task { testResult = await engine.testConnection(); testing = false }
+                    let tested = p
+                    let model = engine.model
+                    Task {
+                        let result = await engine.testConnection()
+                        if tested == p && model == engine.model { testResult = result }
+                        testing = false
+                    }
                 }
                 .disabled(!engine.isReady || testing)
                 if !testResult.isEmpty {
