@@ -4,16 +4,22 @@ on:
     paths:
       - 'Apps/SlayerAI.swiftpm/**'
       - 'Tests/MemoryGraphFixtures.swift'
+      - 'Tests/ConversationRecallFixtures.swift'
       - '.github/workflows/memory-graph-tests.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   fixtures:
-    runs-on: macos-26
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'macos-26' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
       - name: Compile and run memory revision fixtures
         run: |
           swiftc Apps/SlayerAI.swiftpm/MemoryGraphCore.swift Tests/MemoryGraphFixtures.swift -o "$RUNNER_TEMP/memory-graph-fixtures"
           "$RUNNER_TEMP/memory-graph-fixtures"
+      - name: Check conversation recall and project isolation
+        run: |
+          app=Apps/SlayerAI.swiftpm
+          swiftc -parse-as-library -swift-version 5 "$app/ReplyCommit.swift" "$app/ContextCore.swift" "$app/RelevanceSearch.swift" "$app/ConversationContext.swift" Tests/ConversationRecallFixtures.swift -o "$RUNNER_TEMP/recall-check"
+          "$RUNNER_TEMP/recall-check"

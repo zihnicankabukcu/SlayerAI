@@ -127,24 +127,28 @@ struct VoiceControls: View {
         if let id = speaker.speaking { speaker.toggle(id: id, text: "") }
     }
 
+    @ViewBuilder private var voiceOptions: some View {
+        Picker("Dil", selection: $language) {
+            ForEach(languages, id: \.self) { code in
+                Text(Locale(identifier: "tr").localizedString(forLanguageCode: String(code.prefix(2))) ?? code).tag(code)
+            }
+        }.disabled(input.active)
+        Toggle("Yanıtı oku", isOn: $readReply).fixedSize()
+        Button {
+            input.stop()
+            silence()
+            close(input.draft)
+        } label: {
+            Image(systemName: "xmark.circle.fill").font(.title2)
+        }.accessibilityLabel("Taslağı klavyeye aktar")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Picker("Dil", selection: $language) {
-                    ForEach(languages, id: \.self) { code in
-                        Text(Locale(identifier: "tr").localizedString(forLanguageCode: String(code.prefix(2))) ?? code).tag(code)
-                    }
-                }.disabled(input.active)
-                Spacer()
-                Toggle("Yanıtı oku", isOn: $readReply).fixedSize()
-                Button {
-                    input.stop()
-                    silence()
-                    close(input.draft)
-                } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title2)
-                }.accessibilityLabel("Taslağı klavyeye aktar")
-            }.font(.subheadline)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) { voiceOptions }.fixedSize()
+                VStack(alignment: .leading) { voiceOptions }
+            }
             Text(input.hint.isEmpty ? "Ses cihazda yazıya çevrilir. Yalnız gönderdiğin metin sohbete eklenir." : input.hint)
                 .font(.caption).foregroundStyle(input.active ? Color.orange : Color.secondary)
             TextField("Konuş veya yaz…", text: $input.draft, axis: .vertical)
@@ -172,7 +176,7 @@ struct VoiceControls: View {
                             input.hint = ""
                         }
                     }.buttonStyle(.borderedProminent)
-                    .disabled(input.active || input.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(runner.unsavedReply != nil || input.active || input.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }.buttonStyle(.bordered).controlSize(.large)
         }
@@ -200,6 +204,9 @@ struct VoiceControls: View {
         }
         .onDisappear {
             input.stop()
+            if !input.draft.isEmpty && runner.draftText.isEmpty {
+                runner.draftText = input.draft
+            }
             if spoken == speaker.speaking { silence() }
         }
     }

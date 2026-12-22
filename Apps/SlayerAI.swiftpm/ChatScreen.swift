@@ -28,15 +28,28 @@ private struct ChatBody: View {
     @AppStorage(ToolSettings.foldersKey) private var folderTools = true
 
     @State private var voiceMode = false
-    @State private var prompt = ""
-    @State private var pending: [Attachment] = []
-    @State private var editing: UUID?
+    private var prompt: String {
+        get { runner.draftText }
+        nonmutating set { runner.draftText = newValue }
+    }
+    private var pending: [Attachment] { runner.draftFiles }
+    @State private var discardReply = false
+    @State private var confirmRetry = false
+    @State private var deleteID: UUID?
+    private var blocked: Bool { runner.busy || runner.unsavedReply != nil || runner.importingMedia }
+    private var editing: UUID? {
+        get { runner.editingID }
+        nonmutating set { runner.editingID = newValue }
+    }
     @State private var importing = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var filesSheet = false
     @State private var exportSheet = false
     @State private var mediaSheet = false
-    @State private var notice = ""
+    private var notice: String {
+        get { runner.importNotice }
+        nonmutating set { runner.importNotice = newValue }
+    }
     @State private var pickingPhotos = false
     @State private var followsLatest = true
     @State private var nearBottom = true
@@ -80,12 +93,26 @@ private struct ChatBody: View {
                 .accessibilityLabel("Sohbet seçenekleri")
             }
         }
+        .confirmationDialog("Kaydedilmemiş yanıt silinsin mi?", isPresented: $discardReply, titleVisibility: .visible) {
+            Button("Yanıtı sil", role: .destructive) { runner.discardUnsaved() }
+            Button("Vazgeç", role: .cancel) {}
+        }
+        .confirmationDialog("Mesaj silinsin mi?", isPresented: Binding(get: { deleteID != nil }, set: { if !$0 { deleteID = nil } }), titleVisibility: .visible, presenting: deleteID) { id in
+            Button("Mesajı sil", role: .destructive) { runner.deleteMessage(id) }
+            Button("Vazgeç", role: .cancel) {}
+        }
+        .confirmationDialog("Yanıt yeniden üretilsin mi?", isPresented: $confirmRetry, titleVisibility: .visible) {
+            Button("Yeniden üret") { runner.retry() }
+            Button("Vazgeç", role: .cancel) {}
+        } message: {
+            Text("Yeni bir API isteği ücret doğurabilir. Bazı araçlar yeniden çalışabilir. Yeni yanıt kaydedilene kadar önceki yanıt korunur.")
+        }
         .photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: 6, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
                 for url in urls {
-                    do { pending.append(try FileStore.importFile(from: url)) }
+                    do { runner.attach(try FileStore.importFile(from: url), imported: true) }
                     catch { notice = error.localizedDescription }
                 }
             case .failure(let error):
@@ -104,7 +131,7 @@ private struct ChatBody: View {
             })
         }
         .sheet(isPresented: $filesSheet) { ChatFilesSheet(conversationID: conversationID) }
-        .sheet(isPresented: $mediaSheet) { NavigationStack { MediaLibraryView(onAttach: { a in pending.append(a); mediaSheet = false }) } }
+        .sheet(isPresented: $mediaSheet) { NavigationStack { MediaLibraryView(onAttach: { a in runner.attach(a, imported: false); mediaSheet = false }) } }
     }
 
     // MARK: Mesaj listesi
@@ -118,11 +145,11 @@ private struct ChatBody: View {
                         MessageRow(
                             message: m,
                             isLastAI: m.id == messages.last?.id && m.role == "AI",
-                            busy: runner.busy,
+                            busy: blocked || editing != nil,
                             onEdit: { beginEdit(m) },
-                            onRetry: { runner.retry() },
-                            onDelete: { runner.deleteMessage(m.id) },
-                            interfaceActive: m.role == "AI" && m.id == messages.last?.id && !m.text.hasSuffix(" [durduruldu]") && !runner.busy && editing == nil && pending.isEmpty,
+                            onRetry: { confirmRetry = true },
+                            onDelete: { deleteID = m.id },
+                            interfaceActive: m.role == "AI" && m.id == messages.last?.id && !m.text.hasSuffix(" [durduruldu]") && !blocked && editing == nil && pending.isEmpty,
                             onInterfaceDraft: { panel, draft in runner.saveInterfaceDraft(messageID: m.id, panelID: panel, draft: draft) },
                             onInterfaceSend: { panel, action, draft in
                                 guard editing == nil, pending.isEmpty else { return false }
@@ -133,7 +160,9 @@ private struct ChatBody: View {
                         .id(m.id)
                     }
                     if runner.busy { liveSection }
-                    if !runner.busy && messages.last?.role == "USER" { retryRow }
+                    if let reply = runner.unsavedReply {
+                        RecoveryCard(reply: reply, save: { runner.retryStorage() }, discard: { discardReply = true })
+                    } else if !blocked && editing == nil && messages.last?.role == "USER" { retryRow }
                     if !runner.status.isEmpty && !runner.busy {
                         Text(runner.status).font(.footnote)
                             .foregroundStyle(runner.status.contains("hata") || runner.status.contains("değil") || runner.status.contains("yok") ? .orange : AssistantTheme.dim)
@@ -248,7 +277,7 @@ private struct ChatBody: View {
     private var retryRow: some View {
         HStack(spacing: 10) {
             Text("Bu mesaja yanıt yok.").font(.footnote).foregroundStyle(AssistantTheme.dim)
-            Button("Tekrar dene") { runner.retry() }.buttonStyle(.bordered)
+            Button("Tekrar dene") { confirmRetry = true }.buttonStyle(.bordered)
         }
     }
 
@@ -274,6 +303,13 @@ private struct ChatBody: View {
 
     private var inputBar: some View {
         VStack(spacing: 8) {
+            if runner.importingMedia {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Medya hazırlanıyor…").font(.footnote)
+                    Spacer()
+                }
+            }
             if !notice.isEmpty {
                 HStack {
                     Text(notice).font(.footnote).foregroundStyle(.orange)
@@ -296,8 +332,7 @@ private struct ChatBody: View {
                     HStack(spacing: 8) {
                         ForEach(pending) { a in
                             AttachmentChip(attachment: a, onRemove: {
-                                pending.removeAll { $0.id == a.id }
-                                FileStore.remove([a])
+                                runner.detach(a)
                             })
                         }
                     }
@@ -306,11 +341,9 @@ private struct ChatBody: View {
 
             if voiceMode && editing == nil && pending.isEmpty {
                 VoiceControls(runner: runner, messages: messages, submit: { line in
-                    guard !runner.busy else { return nil }
-                    runner.send(line, attachments: [])
-                    guard runner.busy else { return nil }
+                    guard !blocked, let id = runner.send(line, attachments: []) else { return nil }
                     followsLatest = true
-                    return messages.last?.id
+                    return id
                 }, close: { line in
                     prompt = line
                     voiceMode = false
@@ -328,10 +361,10 @@ private struct ChatBody: View {
                         Image(systemName: "plus").font(.title3)
                             .frame(width: 44, height: 44).contentShape(Circle())
                     }
-                    .disabled(editing != nil || runner.busy)
+                    .disabled(editing != nil || blocked)
                     .accessibilityLabel("Ek dosya veya medya")
 
-                    TextField("Mesaj yaz…", text: $prompt, axis: .vertical)
+                    TextField("Mesaj yaz…", text: $runner.draftText, axis: .vertical)
                         .lineLimit(1...8)
                         .padding(.horizontal, 3).padding(.vertical, 11)
                         .onSubmit(send)
@@ -342,10 +375,10 @@ private struct ChatBody: View {
                     } else if prompt.isEmpty && editing == nil && pending.isEmpty {
                         Button { voiceMode = true } label: {
                             Image(systemName: "waveform.circle.fill").font(.system(size: 36)).frame(width: 44, height: 44)
-                        }.accessibilityLabel("Sesli sohbet")
+                        }.disabled(blocked).accessibilityLabel("Sesli sohbet")
                     } else {
                         Button(action: send) { Image(systemName: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill").font(.system(size: 34)).frame(width: 44, height: 44) }
-                            .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (pending.isEmpty || editing != nil))
+                            .disabled(blocked || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (pending.isEmpty || editing != nil))
                             .accessibilityLabel(editing == nil ? "Gönder" : "Düzenlemeyi gönder")
                     }
                 }
@@ -390,44 +423,77 @@ private struct ChatBody: View {
 
     private func send() {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !runner.busy else { return }
+        guard !blocked else { return }
         guard ai.isReady else { runner.status = ai.readinessHint; return }
         followsLatest = true
         if let id = editing {
             guard !text.isEmpty else { return }
-            runner.edit(id, text: text)
+            guard runner.edit(id, text: text) else { return }
             editing = nil
             prompt = ""
             return
         }
         guard !text.isEmpty || !pending.isEmpty else { return }
-        runner.send(text, attachments: pending)
+        guard runner.send(text, attachments: pending) != nil else { return }
         prompt = ""
-        pending = []
+        runner.draftFiles = []
         notice = ""
     }
 
     private func beginEdit(_ m: ChatMessage) {
-        guard !runner.busy, m.role == "USER" else { return }
+        guard !blocked, m.role == "USER" else { return }
+        guard prompt.isEmpty, pending.isEmpty, !voiceMode else {
+            notice = "Düzenlemek için önce açık taslağı tamamla veya sesli sohbeti kapat."
+            return
+        }
         editing = m.id
         prompt = m.text
-        pending = []
     }
 
     private func loadPhotos(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
-        Task {
+        guard !items.isEmpty, !runner.importingMedia else { return }
+        runner.importingMedia = true
+        Task { @MainActor in
+            defer { runner.importingMedia = false }
             for item in items {
                 guard let data = try? await item.loadTransferable(type: Data.self) else { notice = "Fotoğraf okunamadı."; continue }
                 let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
                 let type = item.supportedContentTypes.first(where: { $0.conforms(to: .movie) || $0.conforms(to: .image) })
                 let video = type?.conforms(to: .movie) == true
                 let ext = type?.preferredFilenameExtension ?? (video ? "mov" : "jpg")
-                do { pending.append(try FileStore.importData(data, name: (video ? "Video " : "Fotoğraf ") + f.string(from: Date()) + "." + ext)) }
+                do { runner.attach(try FileStore.importData(data, name: (video ? "Video " : "Fotoğraf ") + f.string(from: Date()) + "." + ext), imported: true) }
                 catch { notice = error.localizedDescription }
             }
             photoItems = []
         }
+    }
+}
+
+private struct RecoveryCard: View {
+    let reply: ChatMessage
+    let save: () -> Void
+    let discard: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Yanıt kaydedilemedi", systemImage: "exclamationmark.icloud")
+                .font(.headline).foregroundStyle(.orange)
+            Text("Bu kopya uygulama açıkken tutulur. Kaydetmeyi tekrar denemek yeni bir API isteği göndermez.")
+                .font(.footnote)
+            Text(verbatim: reply.text).textSelection(.enabled)
+            if let files = reply.attachments { AttachmentStrip(files: files) }
+            if let tools = reply.tools { ToolChips(tools: tools) }
+            ViewThatFits(in: .horizontal) {
+                HStack { controls }.fixedSize()
+                VStack(alignment: .leading) { controls }
+            }
+        }
+        .padding(14).background(AssistantTheme.panel, in: RoundedRectangle(cornerRadius: 16))
+    }
+    @ViewBuilder private var controls: some View {
+        Button("Kaydetmeyi dene", action: save).buttonStyle(.borderedProminent)
+        Button("Kopyala") { UIPasteboard.general.string = reply.text }
+        Button("Sil", role: .destructive, action: discard)
     }
 }
 
@@ -543,8 +609,33 @@ private struct MessageRow: View {
 
 struct ToolChips: View {
     let tools: [ToolRecord]
+    @State private var expanded = false
 
     var body: some View {
+        if tools.count < 3 {
+            details
+        } else {
+            let running = tools.filter { $0.running }.count
+            let failed = tools.filter { ($0.failed || $0.result.isEmpty) && !$0.running }.count
+            DisclosureGroup(isExpanded: $expanded) {
+                details.padding(.top, 6)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("\(tools.count) araç işlemi", systemImage: "wrench.and.screwdriver")
+                        .font(.subheadline.weight(.medium))
+                    if running > 0 { Text("\(running) işlem sürüyor").font(.caption) }
+                    if failed > 0 {
+                        Text("\(failed) sonuç doğrulanamadı").foregroundStyle(.orange).font(.caption)
+                    } else if running == 0 {
+                        Text("İşlemler tamamlandı").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(12).background(AssistantTheme.panel, in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    private var details: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(tools) { t in
                 let info = AssistantTools.title(for: t.name)
@@ -559,6 +650,7 @@ struct ToolChips: View {
                         Text(t.summary.isEmpty ? info.label : "\(info.label) · \(t.summary)").lineLimit(1)
                         if t.running { ProgressView().controlSize(.mini) }
                         else if t.failed { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                        else if t.result.isEmpty { Image(systemName: "questionmark.circle").foregroundStyle(.orange) }
                         else { Image(systemName: "checkmark").foregroundStyle(.green) }
                     }
                     .font(.caption)
