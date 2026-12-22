@@ -27,7 +27,7 @@ import Foundation
         precondition(!AIClient.isRefusal(reported: false, text: quote, providerOnly: true))
         precondition(!AIClient.isRefusal(reported: false, text: "Örnek söz: bunu yazamam.", providerOnly: true))
         precondition(AIClient.isRefusal(reported: true, text: "", providerOnly: true))
-        precondition(AIClient.isRefusal(reported: false, text: quote, providerOnly: false))
+        precondition(AIClient.isRefusal(reported: false, text: "Örnek söz: bunu yazamam.", providerOnly: false))
         AIClient.parseOpenAI(["choices": [["delta": ["refusal": "Declined"]]]], into: &result)
         precondition(result.refused)
         var filtered = AIClient.Result()
