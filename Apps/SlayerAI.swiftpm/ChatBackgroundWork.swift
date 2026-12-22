@@ -5,6 +5,7 @@ import BackgroundTasks
 /// Keeps an explicitly started chat alive when iOS grants execution time.
 /// Never creates a new chat or automatically retries side-effecting tools.
 @MainActor final class ChatBackgroundWork {
+    nonisolated static let continuedPreferenceKey = "slayer.chat.continuedProcessing"
     private let identifier = "com.zihnicankabukcu.slayerai.chat." + UUID().uuidString
     private var continuous: BGContinuedProcessingTask?
     private var fallback: UIBackgroundTaskIdentifier = .invalid
@@ -22,7 +23,8 @@ import BackgroundTasks
                 if self.continuous == nil { self.expire() }
             }
         }
-        guard UIApplication.shared.applicationState != .background,
+        guard (UserDefaults.standard.object(forKey: Self.continuedPreferenceKey) as? Bool ?? true),
+              UIApplication.shared.applicationState != .background,
               let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String],
               permitted.contains("com.zihnicankabukcu.slayerai.chat.*") else { return }
         let scheduler = BGTaskScheduler.shared

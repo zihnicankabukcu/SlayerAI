@@ -7,7 +7,8 @@ public struct AIEngineSettings: Codable, Equatable, Sendable {
     public var models: [String: String] = [:]          // sağlayıcı → ana model
     public var utilityModels: [String: String] = [:]   // sağlayıcı → yardımcı model ("" = ana modelle aynı)
     public var catalog: [String: [String]] = [:]       // sağlayıcı → son çekilen model listesi
-    public var effort = "medium"
+    public var effort = "medium" // legacy Claude preference
+    public var modelEfforts: [String: String] = [:]
 
     public init() {}
     public init(from decoder: Decoder) throws {
@@ -17,6 +18,7 @@ public struct AIEngineSettings: Codable, Equatable, Sendable {
         utilityModels = (try? c.decode([String: String].self, forKey: .utilityModels)) ?? [:]
         catalog = (try? c.decode([String: [String]].self, forKey: .catalog)) ?? [:]
         effort = (try? c.decode(String.self, forKey: .effort)) ?? "medium"
+        modelEfforts = (try? c.decode([String: String].self, forKey: .modelEfforts)) ?? [:]
     }
 }
 
@@ -70,6 +72,25 @@ public struct AIUsage: Codable, Equatable, Sendable {
         if !hasKey(provider) { return "\(provider.title) API anahtarı girilmemiş. Ayarlar › Yapay zekâ." }
         if model.isEmpty { return "\(provider.title) için model seçilmemiş. Ayarlar › Yapay zekâ." }
         return ""
+    }
+
+    private func effortKey(_ p: AIProvider, _ m: String) -> String { p.rawValue + ":" + m }
+    public var reasoningLevels: [String] { AIReasoningPolicy.levels(provider: provider.rawValue, model: model) }
+    public var reasoningSelection: String {
+        AIReasoningPolicy.selection(provider: provider.rawValue, model: model,
+            stored: settings.modelEfforts[effortKey(provider, model)], legacy: settings.effort)
+    }
+    public func setReasoningEffort(_ value: String) {
+        guard value == "auto" || reasoningLevels.contains(value) else { return }
+        settings.modelEfforts[effortKey(provider, model)] = value
+    }
+    public static func effortTitle(_ value: String) -> String { AIReasoningPolicy.title(value) }
+    private func requestEffort(_ p: AIProvider, _ m: String, utility: Bool = false) -> String? {
+        let levels = AIReasoningPolicy.levels(provider: p.rawValue, model: m)
+        if utility { return levels.contains("low") ? "low" : nil }
+        let selected = AIReasoningPolicy.selection(provider: p.rawValue, model: m,
+            stored: settings.modelEfforts[effortKey(p, m)], legacy: settings.effort)
+        return selected == "auto" ? nil : selected
     }
 
     public func setModel(_ m: String) { settings.models[provider.rawValue] = m }
@@ -152,7 +173,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
         let chosen = utility ? utilityModel : model
         // Düşünme token'ları da sınıra sayılır; geniş tutulur (yalnızca kullanılan ödenir).
         let limit = utility ? max(maxTokens, 3000) : max(maxTokens * 4, 8000)
-        let options = AIClient.Options(model: chosen, maxTokens: limit, effort: p == .anthropic ? (utility ? "low" : settings.effort) : nil)
+        let options = AIClient.Options(model: chosen, maxTokens: limit, effort: requestEffort(p, chosen, utility: utility))
         status = "\(chosen) yazıyor…"
         do {
             let r = try await client.stream(system: system, messages: messages, options: options,
@@ -183,6 +204,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
         let p = provider
         let client = AIClient(provider: p, key: AIKeychain.load(p))
         let chosen = model
+        let effort = requestEffort(p, chosen)
         let limit = exactOutputLimit ? max(1, maxTokens) : max(maxTokens * 4, 8000)
         let steps = max(1, maxSteps)
         var convo = messages
@@ -193,7 +215,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
             for step in 0..<steps {
                 let finalStep = step == steps - 1
                 let options = AIClient.Options(model: chosen, maxTokens: limit,
-                                               effort: p == .anthropic ? settings.effort : nil,
+                                               effort: effort,
                                                tools: tools, noTools: finalStep)
                 let base = combined
                 let r = try await client.stream(system: system, messages: convo, options: options,

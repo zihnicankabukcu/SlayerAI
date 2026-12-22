@@ -21,6 +21,9 @@ struct DynamicInterfaceFixtures {
         ]}
         """
         guard let panel = DynamicInterface.decode(json) else { fatalError("Valid fixture failed to decode") }
+        precondition(panel.displayGroups.first?.map(\.id) == ["hp", "shield"])
+        precondition(panel.displayGroups.flatMap { $0 }.map(\.id) == panel.blocks.map(\.id))
+        precondition(panel.displayGroups.dropFirst().allSatisfy { $0.count == 1 })
         let source = UUID()
         var draft = panel.normalized(InterfaceDraft())
         precondition(draft.selections["ops"] == [])
@@ -55,6 +58,10 @@ struct DynamicInterfaceFixtures {
         else { fatalError("Submission failed") }
         precondition(obj["source_message"] as? String == source.uuidString)
         precondition(obj["action_id"] as? String == "execute")
+        let summary = InterfaceSubmissionSummary.parse(payload)!
+        precondition(summary.action == "EXECUTE ALL")
+        precondition(summary.lines.contains { $0.contains("McNeil test") })
+        precondition(!summary.lines.contains { $0.contains("DO NOT SEND") })
         precondition(selected.compactMap { $0["id"] as? String } == ["A02","A01"])
         precondition(selected[0]["message"] as? String == "McNeil test")
         precondition(!payload.contains("DO NOT SEND"))

@@ -91,7 +91,7 @@ struct AIClient {
     struct Options {
         var model: String
         var maxTokens: Int
-        var effort: String?       // yalnız Claude: low / medium / high
+        var effort: String?       // seçilen modelin desteklediği düzey
         var tools: [AITool] = []
         var noTools = false       // araçlar tanımlı kalır ama bu turda çağrılamaz
     }
@@ -103,7 +103,7 @@ struct AIClient {
 
         // GPT-6'nın Chat Completions uç noktası, muhakeme + function tools birleşimini
         // reddedebilir. Araçlı sohbeti (son, araçsız yanıt turu dahil) Responses'ta tut.
-        if provider == .openai, options.model.lowercased().hasPrefix("gpt-6"), !options.tools.isEmpty {
+        if AIReasoningPolicy.usesResponses(provider: provider.rawValue, model: options.model, effort: options.effort, hasTools: !options.tools.isEmpty) {
             return try await streamResponses(system: system, messages: messages, options: options,
                                              onText: onText)
         }
@@ -210,9 +210,9 @@ struct AIClient {
         var body: [String: Any] = [
             "model": options.model, "input": input, "stream": true,
             "max_output_tokens": options.maxTokens, "store": false,
-            "include": ["reasoning.encrypted_content"],
-            "tools": definitions, "tool_choice": options.noTools ? "none" : "auto"
+            "include": ["reasoning.encrypted_content"]
         ]
+        if !definitions.isEmpty { body["tools"] = definitions; body["tool_choice"] = options.noTools ? "none" : "auto" }
         if let effort = options.effort { body["reasoning"] = ["effort": effort] }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
@@ -314,18 +314,17 @@ struct AIClient {
         var completionTokensKey: String  // "max_tokens" ya da "max_completion_tokens"
 
         init(provider: AIProvider, effort: String?) {
-            self.effort = provider == .anthropic ? effort : nil
+            self.effort = effort
             includeUsage = provider != .anthropic
             completionTokensKey = provider == .openai ? "max_completion_tokens" : "max_tokens"
         }
 
         /// Hata metnine bakarak sorunlu parametreyi gevşetir; değişiklik yapıldıysa true.
         mutating func relax(for body: String, usesTools: Bool = false) -> Bool {
-            if body.contains("reasoning_effort") {
+            if effort == nil && body.contains("reasoning_effort") {
                 if toolEffort == "none" { toolEffort = nil; return true }
                 if toolEffort == nil && usesTools && body.contains("none") && body.contains("function tools") { toolEffort = "none"; return true }
             }
-            if effort != nil && (body.contains("effort") || body.contains("output_config")) { effort = nil; return true }
             if includeUsage && body.contains("stream_options") { includeUsage = false; return true }
             if completionTokensKey == "max_tokens" && body.contains("max_completion_tokens") { completionTokensKey = "max_completion_tokens"; return true }
             if completionTokensKey == "max_completion_tokens" && body.contains("max_completion_tokens") && body.contains("unsupported") { completionTokensKey = "max_tokens"; return true }
@@ -375,7 +374,8 @@ struct AIClient {
             let provider = self.provider
             body["messages"] = [["role": "system", "content": system]] + messages.flatMap { Self.openAIMessages($0, provider: provider) }
             if flags.includeUsage { body["stream_options"] = ["include_usage": true] }
-            if let e = flags.toolEffort, usesTools { body["reasoning_effort"] = e }
+            if let effort = flags.effort { body["reasoning_effort"] = effort }
+            else if let e = flags.toolEffort, usesTools { body["reasoning_effort"] = e }
             if usesTools {
                 body["tools"] = toolObjects(options.tools)
                 if options.noTools { body["tool_choice"] = "none" }

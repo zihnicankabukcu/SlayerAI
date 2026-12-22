@@ -7,7 +7,9 @@ enum AssistantTheme {
     static let surface = Color(red: 0.075, green: 0.082, blue: 0.098)
     static let userBubble = Color(red: 0.10, green: 0.20, blue: 0.26)
     static let accent = Color(red: 0.38, green: 0.86, blue: 1.0)
-    static let dim = Color(red: 0.55, green: 0.58, blue: 0.62)
+    static let dim = Color(red: 0.65, green: 0.69, blue: 0.74)
+    static let panel = Color(red: 0.095, green: 0.112, blue: 0.139)
+    static let field = Color(red: 0.13, green: 0.15, blue: 0.18)
 }
 
 enum Route: Hashable {
@@ -177,6 +179,7 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .refreshable { _ = await library.refreshWorkspace() }
         .navigationTitle("SLAYER AI")
         .searchable(text: $query, placement: .sidebar, prompt: "Sohbetlerde ara")
         .toolbar {
@@ -319,31 +322,84 @@ struct SidebarView: View {
 
 struct ModelMenu: View {
     @ObservedObject private var ai = AssistantAI.engine
-    @EnvironmentObject private var app: AppState
+    @State private var choosing = false
+    @State private var query = ""
     var disabled: Bool
 
+    private var models: [String] {
+        let list = ai.catalog(for: ai.provider)
+        let all = list.contains(ai.model) ? list : [ai.model] + list
+        return all.filter { !$0.isEmpty && (query.isEmpty || $0.localizedCaseInsensitiveContains(query)) }
+    }
+
     var body: some View {
-        Menu {
-            Picker("Sağlayıcı", selection: $ai.settings.provider) {
-                ForEach(AIProvider.allCases) { p in
-                    Text(ai.hasKey(p) ? p.title : "\(p.title) · anahtar yok").tag(p)
+        Button { query = ""; choosing = true } label: {
+            HStack(spacing: 5) {
+                Circle().fill(ai.isReady ? Color.green : Color.orange).frame(width: 6, height: 6)
+                Text(ai.model).font(.footnote.weight(.semibold)).lineLimit(1)
+                if !ai.reasoningLevels.isEmpty {
+                    Text(AIEngine.effortTitle(ai.reasoningSelection)).font(.caption2.weight(.medium))
+                        .foregroundStyle(AssistantTheme.accent)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(AssistantTheme.accent.opacity(0.12), in: Capsule())
+                        .fixedSize()
                 }
-            }
-            let list = ai.catalog(for: ai.provider)
-            if !list.isEmpty {
-                Picker("Model", selection: Binding(get: { ai.model }, set: { ai.setModel($0) })) {
-                    ForEach(list.contains(ai.model) || ai.model.isEmpty ? list : [ai.model] + list, id: \.self) { Text($0).tag($0) }
-                }
-            }
-            Button { app.settingsOpen = true } label: { Label("Yapay zekâ ayarları", systemImage: "slider.horizontal.3") }
-        } label: {
-            HStack(spacing: 6) {
-                Circle().fill(ai.isReady ? Color.green : Color.orange).frame(width: 7, height: 7)
-                Text(ai.isReady ? ai.model : "\(ai.provider.title) hazır değil").font(.footnote.monospaced()).lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2)
             }
+            .foregroundStyle(.primary)
         }
+        .buttonStyle(.plain)
         .disabled(disabled)
+        .accessibilityLabel("Model ve düşünme eforu")
+        .sheet(isPresented: $choosing) {
+            NavigationStack {
+                List {
+                    Section("Sağlayıcı") {
+                        Picker("Sağlayıcı", selection: $ai.settings.provider) {
+                            ForEach(AIProvider.allCases) { p in
+                                Text(ai.hasKey(p) ? p.title : "\(p.title) · anahtar yok").tag(p)
+                            }
+                        }
+                        if !ai.hasKey(ai.provider) {
+                            Text(ai.readinessHint).font(.footnote).foregroundStyle(.orange)
+                        }
+                    }
+                    Section {
+                        if ai.reasoningLevels.isEmpty {
+                            LabeledContent("Düşünme eforu", value: "Otomatik")
+                        } else {
+                            Picker("Düşünme eforu", selection: Binding(get: { ai.reasoningSelection }, set: { ai.setReasoningEffort($0) })) {
+                                Text("Otomatik").tag("auto")
+                                ForEach(ai.reasoningLevels, id: \.self) { Text(AIEngine.effortTitle($0)).tag($0) }
+                            }
+                            .pickerStyle(.inline)
+                        }
+                    } header: { Text("Efor · " + ai.model) }
+                    footer: { Text("Seçim modele özeldir. Yüksek efor daha uzun sürebilir ve daha fazla token kullanabilir. Desteklenmeyen modeller otomatik çalışır.") }
+                    Section("Model") {
+                        TextField("Model ara", text: $query).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        ForEach(models, id: \.self) { model in
+                            Button { ai.setModel(model) } label: {
+                                HStack {
+                                    Text(model).foregroundStyle(.primary)
+                                    Spacer()
+                                    if model == ai.model { Image(systemName: "checkmark.circle.fill").foregroundStyle(AssistantTheme.accent) }
+                                }
+                            }
+                        }
+                        Button { Task { await ai.fetchModels() } } label: {
+                            Label(ai.loadingModels ? "Yükleniyor…" : "Listeyi yenile", systemImage: "arrow.clockwise")
+                        }.disabled(!ai.hasKey(ai.provider) || ai.loadingModels)
+                    }
+                }
+                .navigationTitle("Model ve efor")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Bitti") { choosing = false } }
+                }
+            }
+            .presentationDetents([.large])
+        }
     }
 }
 
@@ -354,6 +410,7 @@ struct SettingsSheet: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var library: Library
     @AppStorage(ToolSettings.webKey) private var web = true
+    @AppStorage(ChatBackgroundWork.continuedPreferenceKey) private var continuedChat = true
     @AppStorage(ToolSettings.filesKey) private var files = true
     @AppStorage(ToolSettings.foldersKey) private var foldersOn = true
     @ObservedObject private var approvals = ApprovalCenter.shared
@@ -367,6 +424,13 @@ struct SettingsSheet: View {
         NavigationStack {
             Form {
                 AIEngineSettingsSections(engine: ai)
+                Section {
+                    Toggle("Uzun arka plan işlemleri", isOn: $continuedChat)
+                } header: {
+                    Text("Sohbet · Arka plan")
+                } footer: {
+                    Text("Açıkken iOS devam eden yanıt için sistem göstergesi ve durdurma denetimi gösterebilir. Kapatıldığında yalnızca iOS’un kısa arka plan süresi kullanılır; uzun yanıt kesilebilir. İş tamamlanınca gösterge kapanır.")
+                }
                 Section {
                     NavigationLink { PersonalityEditor() } label: { Label("Kişilik", systemImage: "theatermasks") }
                     NavigationLink { ContextEngineSettings() } label: { Label("Bağlam ve iletişim", systemImage: "brain.head.profile") }

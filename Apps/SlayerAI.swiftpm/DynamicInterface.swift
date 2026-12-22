@@ -10,6 +10,19 @@ struct DynamicInterface: Codable, Equatable {
     let actions: [InterfaceAction]?
     let blocks: [InterfaceBlock]
 
+    /// Keep authored order, but render contiguous metric runs as a compact grid.
+    var displayGroups: [[InterfaceBlock]] {
+        var groups: [[InterfaceBlock]] = []
+        for block in blocks {
+            if block.kind == .metric, groups.last?.last?.kind == .metric {
+                groups[groups.count - 1].append(block)
+            } else {
+                groups.append([block])
+            }
+        }
+        return groups
+    }
+
     static func decode(_ raw: String) -> DynamicInterface? {
         guard raw.utf8.count <= 80_000, let data = raw.data(using: .utf8),
               let form = try? JSONDecoder().decode(Self.self, from: data), form.valid else { return nil }
@@ -166,6 +179,40 @@ struct DynamicInterface: Codable, Equatable {
 
     static func numberLabel(_ value: Double) -> String {
         String(format: "%.10g", locale: Locale(identifier: "en_US_POSIX"), value)
+    }
+}
+
+/// Read-only representation of the user's submitted UI fields. The raw message is
+/// retained for API context, export and copying. No event is re-executed.
+struct InterfaceSubmissionSummary {
+    let action: String
+    let lines: [String]
+    static func parse(_ text: String) -> Self? {
+        guard text.hasPrefix("ARAYÜZ GÖNDERİMİ · "), text.utf8.count < 300_000,
+              let newline = text.firstIndex(of: "\n"),
+              let obj = try? JSONSerialization.jsonObject(with: Data(text[text.index(after: newline)...].utf8)) as? [String: Any],
+              obj["version"] as? Int == 1,
+              let action = obj["action_label"] as? String,
+              let source = obj["source_message"] as? String, UUID(uuidString: source) != nil,
+              let inputs = obj["inputs"] as? [[String: Any]] else { return nil }
+        var lines: [String] = []
+        for field in inputs {
+            guard let label = field["label"] as? String, let kind = field["kind"] as? String else { continue }
+            if kind == "choices", let selected = field["selected"] as? [[String: Any]] {
+                for (index, option) in selected.enumerated() {
+                    guard let name = option["label"] as? String else { continue }
+                    var line = "\(index + 1). \(name)"
+                    if let window = option["estimated_window"] as? String { line += " · " + window }
+                    if let message = option["message"] as? String, !message.isEmpty { line += "\n" + message }
+                    lines.append(line)
+                }
+            } else if let value = field["value"] as? String, !value.isEmpty {
+                lines.append(label + ": " + value)
+            } else if let value = field["value"] as? NSNumber {
+                lines.append(label + ": " + (kind == "toggle" ? (value.boolValue ? "Evet" : "Hayır") : value.stringValue))
+            }
+        }
+        return Self(action: action, lines: lines)
     }
 }
 
@@ -388,7 +435,7 @@ enum InterfaceMessageParser {
 
 enum DynamicInterfaceProtocol {
     static let instructions = """
-    ETKİLEŞİMLİ EKRAN: SLAYER AI, normal Markdown yanında yerel etkileşimli arayüz çizer. Seçim, eylem kuyruğu, diyalog, formlar, anket/quiz, sayısal hesaplayıcı, veri tabloları, grafik veya HUD yararlıysa gerçek arayüz kullan. Kullanıcı salt metin isterse normal Markdown. Önce gerekli anlatıyı yaz, ardından ayrı satırlarda tam açılış/kapanış çitli ```slayer-ui JSON bloğu gönder. En çok 4 panel, panel başına 48 bileşen; alan ID'leri benzersiz ASCII harf ile başlayıp harf/rakam/_/- içersin. Geçerli JSON (yorum yok); sayı string değil. Aşağıdaki örnek sözleşmedir, yaşanmış olay değildir:
+    ETKİLEŞİMLİ EKRAN: SLAYER AI, normal Markdown yanında yerel etkileşimli arayüz çizer. Seçim, eylem kuyruğu, diyalog, formlar, anket/quiz, sayısal hesaplayıcı, veri tabloları, grafik veya HUD yararlıysa gerçek arayüz kullan. Kullanıcı salt metin isterse normal Markdown. Görsel hiyerarşi: RPG'de önemli kurgusal sahneyi, karakter diyaloğunu ve sonucu normal anlatı olarak ver; ardından karakter HUD'ını ayrı salt okunur panelde metric bloklarıyla (HP yeşil, AP mavi, SP cyan, EN amber, XP mor, bilinen sayı/max), metrikleri art arda grupla. Yer/zaman, bilinen envanter, müttefikler/araştırma/görev bilgileri text_display veya table; bilinmeyen değeri UNKNOWN olarak metinde belirt. Sayıları düz paragrafta gereksiz tekrar etme. Eylem/diyalog paneli ayrı, seçimler, süreler, tek serbest eylem ve GM notu eksiksiz; hiçbir alanı süs uğruna çıkarma. Her sahne için anlamlı yeni bilgiye uygun renk, başlık ve gruplama; normal konuşmada gereksiz kart yok. Bilimsel/veri sohbetlerinde gerçek ölçüm varsa karşılaştırma tablosu/grafik, hesap varsa formula; görsel uydurma değer değil. Önce gerekli anlatıyı yaz, ardından ayrı satırlarda tam açılış/kapanış çitli ```slayer-ui JSON bloğu gönder. En çok 4 panel, panel başına 48 bileşen; alan ID'leri benzersiz ASCII harf ile başlayıp harf/rakam/_/- içersin. Geçerli JSON (yorum yok); sayı string değil. Aşağıdaki örnek sözleşmedir, yaşanmış olay değildir:
     ```slayer-ui
     {"version":1,"id":"decision","title":"Karar ekranı","subtitle":"Seç ve gönder","submitLabel":"Gönder","blocks":[
       {"id":"hp","kind":"metric","label":"HP","value":82,"max":100,"tone":"green"},
