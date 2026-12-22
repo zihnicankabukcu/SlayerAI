@@ -1,0 +1,21 @@
+name: Verify SlayerAI 7 toolchain
+on:
+  push:
+    branches: [verify-slayer7-toolchain]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile SlayerAI
+        working-directory: Apps/SlayerAI.swiftpm
+        run: |
+          ls -d /Applications/Xcode*.app
+          export DEVELOPER_DIR=$(ls -d /Applications/Xcode_26*.app | grep -E '/Xcode_26(\.[0-9]+)*\.app$' | sort -V | tail -1)/Contents/Developer
+          xcodebuild -version
+          xcodebuild -list -json > "$RUNNER_TEMP/schemes.json"
+          scheme=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("workspace") or d.get("project") or {})["schemes"][0])' "$RUNNER_TEMP/schemes.json")
+          xcodebuild -quiet -scheme "$scheme" -configuration Release -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO build
