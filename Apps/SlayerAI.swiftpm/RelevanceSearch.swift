@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(NaturalLanguage)
 import NaturalLanguage
+#endif
 
 /// On-device relevance search. No embeddings or private text are sent to a provider.
 enum RelevanceSearch {
@@ -83,18 +85,22 @@ enum RelevanceSearch {
         }
         // Sentence embedding only if system provides it for the detected language.
         // Bounded to small memory searches; a nil model uses lexical ranking.
+        #if canImport(NaturalLanguage)
         let language = NLLanguageRecognizer.dominantLanguage(for: q)
         let embedding: NLEmbedding? = semantic && texts.count <= 120 && terms.count >= 2 ? language.flatMap { NLEmbedding.sentenceEmbedding(for: $0) } : nil
+        #endif
         for (i, raw) in texts.enumerated() {
             let doc = String(raw.prefix(16000))
             let words = docs[i]
             var score = terms.filter { t in words.contains { matches(t,$0) } }.reduce(0.0) { $0 + 5 * (weights[$1] ?? 1) }
             if normalize(doc).contains(phrase) { score += 8 }
             for group in aliases where group.contains(where: { alias in words.contains { matches(alias,$0) } }) { score += 1.5 }
+            #if canImport(NaturalLanguage)
             if let embedding, language == NLLanguageRecognizer.dominantLanguage(for: String(doc.prefix(500))) {
                 let d = embedding.distance(between: q, and: String(doc.prefix(500)), distanceType: .cosine)
                 if d.isFinite && d >= 0 && d < 0.35 { score += (0.35 - d) * 12 }
             }
+            #endif
             if score > 0 { ranked.append((i,score)) }
         }
         return ranked.sorted { a,b in a.score == b.score ? a.index < b.index : a.score > b.score }.map { $0.index }
