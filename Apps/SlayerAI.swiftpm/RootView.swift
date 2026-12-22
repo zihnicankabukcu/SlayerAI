@@ -5,8 +5,8 @@ import SlayerKit
 enum AssistantTheme {
     static let background = Color(red: 0.035, green: 0.040, blue: 0.050)
     static let surface = Color(red: 0.075, green: 0.082, blue: 0.098)
-    static let userBubble = Color(red: 0.10, green: 0.20, blue: 0.26)
-    static let accent = Color(red: 0.38, green: 0.86, blue: 1.0)
+    static let userBubble = Color(red: 0.14, green: 0.175, blue: 0.225)
+    static let accent = Color(red: 0.52, green: 0.81, blue: 0.98)
     static let dim = Color(red: 0.65, green: 0.69, blue: 0.74)
     static let panel = Color(red: 0.095, green: 0.112, blue: 0.139)
     static let field = Color(red: 0.13, green: 0.15, blue: 0.18)
@@ -64,6 +64,7 @@ struct RootView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             SidebarView()
+                .navigationSplitViewColumnWidth(min: 240, ideal: 276, max: 350)
         } detail: {
             detail
         }
@@ -214,8 +215,24 @@ struct SidebarView: View {
     // MARK: Satırlar
 
     private func chatRow(_ c: Conversation) -> some View {
-        Text(c.title.isEmpty ? "Yeni sohbet" : c.title)
-            .lineLimit(1)
+        HStack(spacing: 11) {
+            Image(systemName: "bubble.left")
+                .font(.subheadline)
+                .foregroundStyle(app.route == .chat(c.id) ? AssistantTheme.accent : AssistantTheme.dim)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(c.title.isEmpty ? "Yeni sohbet" : c.title)
+                    .font(.subheadline.weight(.medium)).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(c.updatedAt, style: .relative)
+                    Text("·")
+                    Text("\(c.messages.count) mesaj")
+                }
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .padding(.vertical, 5)
+        .accessibilityElement(children: .combine)
             .tag(Route.chat(c.id))
             .contextMenu {
                 Button { promptText = c.title; prompt = .renameChat(c.id) } label: { Label("Yeniden adlandır", systemImage: "pencil") }
@@ -374,8 +391,7 @@ struct ModelMenu: View {
                             }
                             .pickerStyle(.inline)
                         }
-                    } header: { Text("Efor · " + ai.model) }
-                    footer: { Text("Seçim modele özeldir. Yüksek efor daha uzun sürebilir ve daha fazla token kullanabilir. Desteklenmeyen modeller otomatik çalışır.") }
+                    } header: { Text("Efor · " + ai.model) } footer: { Text("Seçim modele özeldir. Yüksek efor daha uzun sürebilir ve daha fazla token kullanabilir. Desteklenmeyen modeller otomatik çalışır.") }
                     Section("Model") {
                         TextField("Model ara", text: $query).textInputAutocapitalization(.never).autocorrectionDisabled()
                         ForEach(models, id: \.self) { model in
@@ -410,7 +426,7 @@ struct SettingsSheet: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var library: Library
     @AppStorage(ToolSettings.webKey) private var web = true
-    @AppStorage(ChatBackgroundWork.continuedPreferenceKey) private var continuedChat = true
+    @AppStorage(ChatBackgroundWork.continuedPreferenceKey) private var continuedChat = false
     @AppStorage(ToolSettings.filesKey) private var files = true
     @AppStorage(ToolSettings.foldersKey) private var foldersOn = true
     @ObservedObject private var approvals = ApprovalCenter.shared
@@ -425,11 +441,13 @@ struct SettingsSheet: View {
             Form {
                 AIEngineSettingsSections(engine: ai)
                 Section {
-                    Toggle("Uzun arka plan işlemleri", isOn: $continuedChat)
+                    Toggle("Canlı Etkinlik ile uzun çalışma", isOn: $continuedChat)
                 } header: {
                     Text("Sohbet · Arka plan")
                 } footer: {
-                    Text("Açıkken iOS devam eden yanıt için sistem göstergesi ve durdurma denetimi gösterebilir. Kapatıldığında yalnızca iOS’un kısa arka plan süresi kullanılır; uzun yanıt kesilebilir. İş tamamlanınca gösterge kapanır.")
+                    Text(continuedChat
+                         ? "Uzun yanıtlar için iPadOS ek süre verebilir. İlerleme ve durdurma düğmesi sistemde görünür."
+                         : "Sessiz mod. Ekran kilitliyken veya başka uygulamadayken sistemin verdiği süre boyunca çalışır. Süre dolarsa yanıt duraklayabilir veya bağlantı kesilebilir.")
                 }
                 Section {
                     NavigationLink { PersonalityEditor() } label: { Label("Kişilik", systemImage: "theatermasks") }
