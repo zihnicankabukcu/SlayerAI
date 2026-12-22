@@ -5,6 +5,7 @@
 <key>UIBackgroundModes</key><array><string>fetch</string></array>
 <key>NSHealthShareUsageDescription</key><string>SLAYER AI sağlık panelinde seçtiğin aktivite ve sağlık ölçümlerini cihazda incelemek için.</string>
 <key>NSHealthUpdateUsageDescription</key><string>Senin doğruladığın kilo ve su kayıtlarını Apple Sağlık'a kaydetmek için.</string>
+<key>NSCameraUsageDescription</key><string>Yalnız kamera seçildiğinde sohbete fotoğraf eklemek için.</string>
 <key>NSMicrophoneUsageDescription</key><string>Sesli sohbeti başlattığında konuşmanı cihazda yazıya çevirmek için mikrofon kullanılır.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Mikrofondaki veya seçtiğin ses ve videodaki konuşmayı cihaz üzerinde yazıya çevirmek için.</string>
 <key>NSCalendarsFullAccessUsageDescription</key><string>Onay verdiğin takvim kayıtlarını okumak ve yeni etkinlik eklemek için.</string>

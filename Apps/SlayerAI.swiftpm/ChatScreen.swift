@@ -51,6 +51,10 @@ private struct ChatBody: View {
         get { runner.importNotice }
         nonmutating set { runner.importNotice = newValue }
     }
+    @State private var capture = false
+    @State private var studio = false
+    @AppStorage("chat.appearance") private var appearance = "Okyanus"
+    @AppStorage("chat.compact") private var compact = false
     @State private var pickingPhotos = false
     @State private var followsLatest = true
     @State private var nearBottom = true
@@ -65,6 +69,8 @@ private struct ChatBody: View {
     var body: some View {
         ZStack {
             AssistantTheme.background.ignoresSafeArea()
+            LinearGradient(colors: [ChatPalette.color(appearance).opacity(0.105), .clear],
+                           startPoint: .topLeading, endPoint: .center).ignoresSafeArea()
             VStack(spacing: 0) {
                 messageList
                 inputBar
@@ -83,6 +89,12 @@ private struct ChatBody: View {
                     } label: {
                         Label(conversation?.personalContext == false ? "Kişisel bağlamı aç" : "Kişisel bağlamı kapat", systemImage: "brain")
                     }.disabled(runner.busy)
+                    Menu {
+                        Picker("Vurgu", selection: $appearance) {
+                            ForEach(ChatPalette.names, id: \.self) { Text($0).tag($0) }
+                        }
+                        Toggle("Kompakt görünüm", isOn: $compact)
+                    } label: { Label("Görünüm", systemImage: "paintpalette") }
                     Button { inspector = true } label: { Label("Araçlar ve görev", systemImage: "checklist") }
                     Button { filesSheet = true } label: { Label("Sohbet dosyaları", systemImage: "doc.on.doc") }
                     Button { exportSheet = true } label: { Label("Dışa aktar", systemImage: "square.and.arrow.up") }
@@ -122,6 +134,19 @@ private struct ChatBody: View {
             }
         }
         .onChange(of: photoItems) { _, items in loadPhotos(items) }
+        .fullScreenCover(isPresented: $capture) {
+            StudioCamera { image in
+                capture = false
+                guard let image else { return }
+                guard !blocked, editing == nil, let bytes = image.jpegData(compressionQuality: 0.9) else {
+                    notice = "Fotoğraf eklenemedi."
+                    return
+                }
+                do { runner.attach(try FileStore.importData(bytes, name: "Kamera-\(UUID().uuidString.prefix(8)).jpg"), imported: true) }
+                catch { notice = error.localizedDescription }
+            }.ignoresSafeArea()
+        }
+        .sheet(isPresented: $studio) { MediaStudio(runner: runner) }
         .sheet(isPresented: $inspector) {
             ChatInspector(chatID: conversationID, runner: runner, personal: conversation?.personalContext != false)
         }
@@ -144,7 +169,7 @@ private struct ChatBody: View {
     private var messageList: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
+                LazyVStack(alignment: .leading, spacing: compact ? 12 : 24) {
                     if messages.isEmpty && !runner.busy { emptyState }
                     ForEach(messages) { m in
                         MessageRow(
@@ -360,6 +385,10 @@ private struct ChatBody: View {
                             Button { prompt = "Görsel oluştur: " } label: { Label("Görsel oluştur", systemImage: "photo.badge.plus") }
                         }
                         Button { importing = true } label: { Label("Dosya", systemImage: "paperclip") }
+                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                            Button { capture = true } label: { Label("Fotoğraf çek", systemImage: "camera") }
+                        }
+                        Button { studio = true } label: { Label("Web, PDF ve video", systemImage: "wand.and.stars") }
                         Button { pickingPhotos = true } label: { Label("Fotoğraf veya video", systemImage: "photo") }
                         Button { mediaSheet = true } label: { Label("Medya arşivi", systemImage: "photo.on.rectangle.angled") }
                     } label: {
@@ -388,7 +417,7 @@ private struct ChatBody: View {
                     }
                 }
                 .buttonStyle(.borderless)
-                .tint(AssistantTheme.accent)
+                .tint(ChatPalette.color(appearance))
                 .padding(.horizontal, 7).padding(.vertical, 6)
                 .background(AssistantTheme.panel, in: RoundedRectangle(cornerRadius: 27, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 27, style: .continuous).stroke(.white.opacity(0.11), lineWidth: 1).allowsHitTesting(false) }
@@ -516,6 +545,7 @@ private struct MessageRow: View {
     var onInterfaceSend: (String, String, InterfaceDraft) -> Bool
     @State private var copied = false
     @State private var exportSheet = false
+    @AppStorage("chat.appearance") private var appearance = "Okyanus"
     @ObservedObject private var speaker = Speaker.shared
 
     private var isUser: Bool { message.role == "USER" }
@@ -558,7 +588,7 @@ private struct MessageRow: View {
                 }
                 .padding(.horizontal, isUser ? 17 : 0).padding(.vertical, isUser ? 12 : 2)
                 .frame(maxWidth: isUser ? nil : .infinity, alignment: .leading)
-                .background(isUser ? AssistantTheme.userBubble : Color.clear, in: RoundedRectangle(cornerRadius: 18))
+                .background(isUser ? ChatPalette.color(appearance).opacity(0.17) : Color.clear, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
             }
             if isUser {
                 Menu {
@@ -617,7 +647,7 @@ struct ToolChips: View {
     @State private var expanded = false
 
     var body: some View {
-        if tools.count < 3 {
+        if tools.count < 2 {
             details
         } else {
             let running = tools.filter { $0.running }.count
@@ -632,7 +662,7 @@ struct ToolChips: View {
                     if failed > 0 {
                         Text("\(failed) sonuç doğrulanamadı").foregroundStyle(.orange).font(.caption)
                     } else if running == 0 {
-                        Text("İşlemler tamamlandı").font(.caption).foregroundStyle(.secondary)
+                        Text("Araç yanıtları alındı").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -656,7 +686,7 @@ struct ToolChips: View {
                         if t.running { ProgressView().controlSize(.mini) }
                         else if t.failed { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                         else if t.result.isEmpty { Image(systemName: "questionmark.circle").foregroundStyle(.orange) }
-                        else { Image(systemName: "checkmark").foregroundStyle(.green) }
+                        else { Image(systemName: "arrow.turn.down.left").accessibilityLabel("Araç yanıt verdi") }
                     }
                     .font(.caption)
                 }

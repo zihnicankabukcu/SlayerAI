@@ -2,6 +2,17 @@ import Foundation
 
 /// Immutable revision DAG. Legacy files had no parents and remain a linear archive.
 enum MemoryGraphCore {
+    // Keep recent preferences without letting generic profile notes displace direct matches.
+    static func recallOrder<T>(matches: [T], profile: [T], assistant: [T]) -> [T] {
+        var ordered = Array(matches.prefix(4))
+        ordered.append(contentsOf: profile.prefix(3))
+        ordered.append(contentsOf: assistant.prefix(2))
+        ordered.append(contentsOf: matches.dropFirst(4))
+        ordered.append(contentsOf: profile.dropFirst(3).prefix(3))
+        ordered.append(contentsOf: assistant.dropFirst(2).prefix(2))
+        return ordered
+    }
+
     struct Revision {
         let id: UUID
         let date: Date

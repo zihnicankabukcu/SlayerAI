@@ -61,6 +61,7 @@ struct RunnerJob: Codable, Identifiable {
     let id: String
     let state: String
     let created: Double
+    let not_before: Double?
     let updated: Double
     let output: String?
     let exit_code: Int?
@@ -109,18 +110,27 @@ enum RunnerAPI {
         guard validID(id) else { throw RunnerError("Geçersiz görev ID.") }
         _ = try await request(config,path:"jobs/"+id,method:"DELETE")
     }
-    static func submit(_ config: RunnerConfig,code: String,id: String) async throws -> RunnerJob {
+    static func submit(_ config: RunnerConfig,code: String,id: String,delay: Int = 0) async throws -> RunnerJob {
         guard validID(id), !code.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,code.utf8.count <= 32768 else { throw RunnerError("Python kodu 1–32768 bayt olmalı.") }
-        return try JSONDecoder().decode(RunnerJob.self,from:await request(config,path:"jobs",method:"POST",body:["code":code,"request_id":id]))
+        var payload = ["code": code, "request_id": id]
+        if delay > 0 { payload["delay_seconds"] = String(delay) }
+        let bytes = try await request(config, path: delay > 0 ? "scheduled" : "jobs", method: "POST", body: payload)
+        let job = try JSONDecoder().decode(RunnerJob.self, from: bytes)
+        guard job.id == id, delay == 0 || (job.not_before ?? 0) > 0 else { throw RunnerError("Görev kaydı doğrulanamadı.") }
+        return job
+    }
+    static func schedule(_ job: RunnerJob) -> String {
+        guard let date = job.not_before, date > 0, job.state == "queued" else { return "" }
+        return " · En erken " + Date(timeIntervalSince1970: date).formatted(date: .abbreviated, time: .standard)
     }
     static func describe(_ job: RunnerJob) -> String {
-        "Görev ID: \(job.id) · durum: \(job.state) · exit: \(job.exit_code.map { String($0) } ?? "-")\n" + String((job.output ?? "").prefix(30000))
+        "Görev ID: \(job.id) · durum: \(job.state)\(schedule(job)) · exit: \(job.exit_code.map { String($0) } ?? "-")\n" + String((job.output ?? "").prefix(30000))
     }
 }
 
 enum RunnerTools {
     static let definitions: [AITool] = [
-        AITool(name:"python_run",description:"Onaylı Python 3.12 kodunu özel bağlı sunucuda izole görev olarak başlatır. Sadece standard library, ağ/dosya paylaşımı yok. Kod sunucuya gönderilir. Görev ID döner; sonucu python_status ile kontrol et; queued/running tamamlandı demek değil.",schema:#"{"type":"object","properties":{"code":{"type":"string","description":"Tam Python kaynak kodu, en çok 32768 UTF-8 bayt"}},"required":["code"]}"#),
+        AITool(name:"python_run",description:"Onaylı Python 3.12 kodunu özel bağlı sunucuda izole görev olarak başlatır. Sadece standard library, ağ/dosya paylaşımı yok. Kod sunucuya gönderilir. Görev ID döner; sonucu python_status ile kontrol et; queued/running tamamlandı demek değil.",schema:#"{"type":"object","properties":{"delay_seconds":{"type":"integer","minimum":1,"maximum":604800,"description":"Yalnız açık geciktirme talebinde. Sunucu kabulünden itibaren saniye. Eski sunucuda anında tekrar gönderme."},"code":{"type":"string","description":"Tam Python kaynak kodu, en çok 32768 UTF-8 bayt"}},"required":["code"]}"#),
         AITool(name:"python_status",description:"Önceki Python görevinin gerçek durumunu ve çıktısını ID ile getir. Kullanıcı sonucu istediğinde çağır.",schema:#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#),
         AITool(name:"python_cancel",description:"Kullanıcı isterse bekleyen/çalışan Python görevinin iptalini iste.",schema:#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#)
     ]
@@ -129,7 +139,13 @@ enum RunnerTools {
         if name == "python_run" {
             let id = UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
             do {
-                let job = try await RunnerAPI.submit(config,code:args["code"] as? String ?? "",id:id)
+                var delay = 0
+                if let raw = args["delay_seconds"] {
+                    guard let seconds = Int(String(describing: raw)), (1...604800).contains(seconds) else { return "HATA: Geçersiz gecikme." }
+                    delay = seconds
+                }
+                let job = try await RunnerAPI.submit(config,code:args["code"] as? String ?? "",id:id,delay:delay)
+                if delay > 0 { return RunnerAPI.describe(job) }
                 // Small bounded poll; server continues independently after app stops.
                 if job.settled { return RunnerAPI.describe(job) }
                 for _ in 0..<3 {
@@ -190,7 +206,7 @@ struct RunnerSettingsView: View {
                 Form {
                     Section("Görev") {
                         Text(job.id).font(.caption.monospaced()).textSelection(.enabled)
-                        Text(job.state)
+                        Text(job.state + RunnerAPI.schedule(job))
                         Text(job.output ?? "Henüz çıktı yok.").textSelection(.enabled)
                     }
                     Button("Durumu yenile") { detail(job) }.disabled(busy)

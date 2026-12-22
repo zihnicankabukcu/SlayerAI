@@ -33,6 +33,11 @@ extension DocumentEngine {
             for (bi,bullet) in bullets.enumerated() {
                 shapes += slideBox(id: bi + 3, label: "Bullet \(bi + 1)", text: "•  " + bullet, x: 720_000, y: 1_900_000 + bi * 765_000, w: 10_700_000, h: 730_000, size: 2100, color: "263449", bold: false)
             }
+            if let footer = slide["footer"] {
+                guard let value = footer as? String, value.count <= 90, validXML(value),
+                      value.rangeOfCharacter(from: .newlines) == nil else { throw DocumentError.invalid("Alt bilgi tek satır, en çok 90 karakter.") }
+                shapes += slideBox(id: 10, label: "Source", text: value, x: 720_000, y: 6_505_000, w: 10_700_000, h: 320_000, size: 1100, color: "46596A", bold: false)
+            }
             entries[path] = xml + "<p:sld \(ns)><p:cSld>\(background)<p:spTree>\(root)\(shapes)</p:spTree></p:cSld>\(override)</p:sld>"
             entries["ppt/slides/_rels/slide\(num).xml.rels"] = rels([("rId1","slideLayout","../slideLayouts/slideLayout1.xml")])
             typesList.append((path,"presentationml.slide+xml"))

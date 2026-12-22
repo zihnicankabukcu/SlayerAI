@@ -9,6 +9,13 @@ import Foundation
         precondition(ExpertCore.Request(role: "data", task: " \n ", evidence: "") == nil)
         precondition(ExpertCore.Request(role: "data", task: String(repeating: "é", count: 2001), evidence: "") == nil)
         precondition(ExpertCore.Request(role: "data", task: "Test", evidence: String(repeating: "a", count: 20001)) == nil)
+        var pair = ExpertCore.Budget(deep: false)
+        let reviewer = ExpertCore.Request(role: "reviewer", task: "Check units", evidence: "x = 2")!
+        precondition(!pair.reservePair(valid!, valid!) && pair.used == 0)
+        precondition(pair.reservePair(valid!, reviewer))
+        let extra = ExpertCore.Request(role: "software", task: "test", evidence: "")!
+        precondition(!pair.reservePair(extra, reviewer))
+        precondition(pair.used == 2 && pair.reserve(extra))
         var normal = ExpertCore.Budget(deep: false)
         precondition(normal.reserve(valid!))
         precondition(!normal.reserve(valid!))

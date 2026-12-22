@@ -13,6 +13,10 @@ import Foundation
         }
         precondition(ContextCore.excerpt(String(repeating: "x", count: 100), limit: 20).count == 20)
         precondition(ContextCore.budgeted(["abc","def"], budget: 5, maxRows: 2) == ["abc"])
+        precondition(StudioPages.parse("3, 1-2", count: 3) == [2,0,1])
+        for bad in ["", "0", "1,1", "3-2", "1-", "1-101", "201", "1,,2", "-5"] {
+            precondition(StudioPages.parse(bad, count: 200) == nil)
+        }
         let inventory = CapabilityCore.inventory(["create_image", "new_tool", "create_image", "memory_search"])
         precondition(inventory.flatMap { $0.active }.sorted() == ["create_image", "memory_search", "new_tool"])
         precondition(CapabilityCore.inventory([]).allSatisfy { $0.active.isEmpty })

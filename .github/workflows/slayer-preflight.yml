@@ -1,0 +1,37 @@
+name: SlayerAI PR checks
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Apps/SlayerAI.swiftpm/**'
+      - 'Services/PythonRunner/**'
+      - 'Tests/**'
+      - '.github/workflows/slayer-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  application:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify expert budget and research records
+        run: |
+          app=Apps/SlayerAI.swiftpm
+          swiftc -parse-as-library -swift-version 5 "$app/ExpertCore.swift" Tests/ExpertFixtures.swift -o "$RUNNER_TEMP/pairs"
+          "$RUNNER_TEMP/pairs"
+          sed '/^import SlayerKit$/d' "$app/ResearchTools.swift" > "$RUNNER_TEMP/ResearchTools.swift"
+          swiftc -parse-as-library -swift-version 5 "$RUNNER_TEMP/ResearchTools.swift" Tests/ResearchFixtures.swift -o "$RUNNER_TEMP/papers"
+          "$RUNNER_TEMP/papers"
+      - name: Compile unsigned iOS app
+        working-directory: Apps/SlayerAI.swiftpm
+        run: |
+          xcodebuild -list -json > "$RUNNER_TEMP/schemes.json"
+          scheme=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("workspace") or d.get("project") or {})["schemes"][0])' "$RUNNER_TEMP/schemes.json")
+          xcodebuild -quiet -scheme "$scheme" -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO build
+  runner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m unittest -v test_server
+        working-directory: Services/PythonRunner

@@ -10,9 +10,9 @@ import Foundation
             precondition(data.prefix(4) == Data([0x50,0x4b,0x03,0x04]))
             try data.write(to: root.appendingPathComponent("fixture." + ext))
         }
-        try write("docx", "# Kimya & Ölçüm\n## Sonuç\n- Numune <A> \"Türkçe\"")
-        try write("xlsx", #"{"sheets":[{"name":"Ölçüm","rows":[["Numune","Au (ppm)","Geçerli","Not","Hesap"],["A",12.75,true,"=1+1",{"formula":"B2*2"}],["B",0,false,null,{"formula":"SUM(B2:B3)"}]],"chart":{"type":"bar","title":"Altın & ölçüm","categoryColumn":1,"valueColumns":[2,5]}},{"name":"İkinci","rows":[["A","B"],[42,10],[43,12]],"chart":{"type":"line","title":"Trend","categoryColumn":1,"valueColumns":[2]}}]}"#)
-        try write("pptx", #"{"slides":[{"title":"Kimya & analiz","bullets":["Numune <A>","Sonuç 12,75 ppm"]},{"title":"Sonuç","bullets":["Tekrar ölçüm"]}]}"#)
+        try write("docx", "# Kimya & Ölçüm\n## Sonuç\n- Numune <A> \"Türkçe\"\n---\nEk")
+        try write("xlsx", #"{"sheets":[{"name":"Ölçüm","autoFilter":true,"rows":[["Numune","Au (ppm)","Geçerli","Not","Hesap"],["A",12.75,true,"=1+1",{"formula":"B2*2"}],["B",0,false,null,{"formula":"SUM(B2:B3)"}]],"chart":{"type":"bar","title":"Altın & ölçüm","categoryColumn":1,"valueColumns":[2,5]}},{"name":"İkinci","rows":[["A","B"],[42,10],[43,12]],"chart":{"type":"line","title":"Trend","categoryColumn":1,"valueColumns":[2]}}]}"#)
+        try write("pptx", #"{"slides":[{"title":"Kimya & analiz","footer":"Kaynak A","bullets":["Numune <A>","Sonuç 12,75 ppm"]},{"title":"Sonuç","bullets":["Tekrar ölçüm"]}]}"#)
         func rejects(_ ext: String, _ content: String) {
             do { _ = try DocumentEngine.create(ext: ext, content: content); fatalError("invalid input accepted: " + ext) }
             catch {}

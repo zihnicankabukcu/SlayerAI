@@ -12,6 +12,23 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(q.claim()["code"],"print(42)")
             self.assertEqual(Queue(p).get(j)["state"],"interrupted")
             self.assertTrue(q.delete(j))
+    def test_delay_and_restart(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d, patch("server.time.time") as clock:
+            clock.return_value = 1000
+            p = Path(d)/"jobs.db"
+            q = Queue(p)
+            late, now = uuid.uuid4().hex, uuid.uuid4().hex
+            self.assertEqual(q.submit("pass", late, 120)["not_before"], 1120)
+            q.submit("pass", now)
+            self.assertEqual(q.claim()["id"], now)
+            q = Queue(p)
+            self.assertIsNone(q.claim())
+            clock.return_value = 1120
+            self.assertEqual(q.claim()["id"], late)
+            self.assertIsNone(q.claim())
+            for bad in [-1, True, 604801, 1.5]:
+                with self.assertRaises(ValueError): q.submit("pass", uuid.uuid4().hex, bad)
     def test_cancel(self):
         with tempfile.TemporaryDirectory() as d:
             q=Queue(Path(d)/"j.db"); j=uuid.uuid4().hex
@@ -32,6 +49,11 @@ class QueueTests(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as e: send("health",authorized=False)
                 self.assertEqual(e.exception.code,401)
                 self.assertTrue(send("health")["ready"])
+                delayed = {"request_id":uuid.uuid4().hex, "code":"pass", "delay_seconds":"60"}
+                self.assertGreater(send("scheduled","POST",delayed)["not_before"], 0)
+                self.assertIsNone(q.claim())
+                with self.assertRaises(urllib.error.HTTPError): send("jobs","POST",delayed)
+                self.assertEqual(send("jobs/"+delayed["request_id"]+"/cancel","POST")["state"],"cancelled")
                 j=uuid.uuid4().hex
                 self.assertEqual(send("jobs","POST",{"code":"print(42)","request_id":j})["state"],"queued")
                 self.assertEqual(send("jobs/"+j)["id"],j)

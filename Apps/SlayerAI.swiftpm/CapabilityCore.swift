@@ -44,6 +44,25 @@ enum CapabilityCore {
             return "\(title) · \(active.isEmpty ? "KAPALI / BU SOHBETTE YOK" : active.joined(separator: ", "))"
         }
         return "SLAYER AI · ETKİN YETENEK KAYDI\nModel: \(model)\nBellek: \(memory)\n" + rows.joined(separator: "\n") +
-            "\n\nYerel sohbet ekranları: slayer-ui v1 (seçimler, sıralı işlemler, alanlar, grafik, tablo ve kısıtlı yerel formüller). Yalnız açık gönderim normal kullanıcı mesajına dönüşür; araç onayları geçerlidir.\nEtkin araç, başarılı canlı işlem kanıtı değildir. Onay ve hesap yetkisi ayrıca uygulanır. Apple Sağlık yerel paneldir; sağlayıcıya otomatik aktarılmaz. Native Numbers okuma/yazma, kesintisiz cihaz arka planı, web sayfasında tıklama/oturum açma, video üretimi, sınırsız üçüncü taraf bağlantısı ve temel modeli yeniden eğitme bu envanterde doğrulanmış değildir.\nTüm etkin araçlar (\(enabled.count)): " + enabled.sorted().joined(separator: ", ")
+            "\n\nYerel sohbet ekranları: slayer-ui v1 (seçimler, sıralı işlemler, alanlar, grafik, tablo ve kısıtlı yerel formüller). Yalnız açık gönderim normal kullanıcı mesajına dönüşür; araç onayları geçerlidir.\nEtkin araç, başarılı canlı işlem kanıtı değildir. Onay ve hesap yetkisi ayrıca uygulanır. Apple Sağlık yerel paneldir; sağlayıcıya otomatik aktarılmaz. Sohbetin + menüsünde kullanıcı kontrollü kamera, web sayfası görüntüsü, PDF sayfa seçimi ve fotoğraflardan sessiz MP4 hazırlama bulunur. Native Numbers okuma/yazma, kesintisiz cihaz arka planı, web sayfasında tıklama/oturum açma, metinden video üretimi, sınırsız üçüncü taraf bağlantısı ve temel modeli yeniden eğitme bu envanterde doğrulanmış değildir.\nTüm etkin araçlar (\(enabled.count)): " + enabled.sorted().joined(separator: ", ")
+    }
+}
+
+enum StudioPages {
+    static func parse(_ raw: String, count: Int) -> [Int]? {
+        guard raw.utf8.count <= 1024 else { return nil }
+        var pages = [Int]()
+        for field in raw.split(separator: ",", omittingEmptySubsequences: false) {
+            let parts = field.split(separator: "-", omittingEmptySubsequences: false)
+            guard parts.count <= 2, let first = parts.first, let last = parts.last,
+                  let a = Int(first.trimmingCharacters(in: .whitespaces)),
+                  let b = Int(last.trimmingCharacters(in: .whitespaces)),
+                  a > 0, a <= b, b <= count, b - a < 100 - pages.count else { return nil }
+            for i in (a-1)...(b-1) {
+                guard !pages.contains(i) else { return nil }
+                pages.append(i)
+            }
+        }
+        return pages.isEmpty ? nil : pages
     }
 }

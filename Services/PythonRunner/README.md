@@ -20,3 +20,7 @@ Each job runs in an ephemeral network-disabled nonroot container with read-only 
 python3 -m unittest -v
 ```
 Queue and command construction tests do not execute Docker. Before real use, verify container runtime controls, timeout, output cap and cancellation on the actual host. The server must never be run with public unauthenticated access. Use HTTPS only, and never pass secrets as Python source.
+
+### Delayed jobs
+
+POST /v1/scheduled accepts the usual authenticated job payload plus delay_seconds as a decimal string from 1 through 604800. The delay starts on server acceptance. A queued job runs once at the first available worker slot after not_before (Unix seconds). Offline time can delay execution. The normal status and cancellation endpoints still apply. Restarting preserves queued work and marks interrupted runs without replaying them. Upgrade the service before using scheduled jobs. An older server will reject the new path. Drain or cancel delayed jobs before downgrading, since an older worker ignores not_before. The sandbox and execution timeout are unchanged.

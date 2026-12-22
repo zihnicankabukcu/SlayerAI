@@ -321,7 +321,8 @@ enum AssistantTools {
                                    alwaysKey: write ? nil : "github:read:" + context.githubRepository, alwaysLabel: "Bu depoyu okumaya hep izin ver")
         case "python_run", "python_status", "python_cancel":
             let endpoint = context.runnerConfig?.endpoint.absoluteString ?? "Bağlı değil"
-            let detail = call.name == "python_run" ? (a["code"] as? String ?? "") : (a["id"] as? String ?? "")
+            let timing = a["delay_seconds"].map { "Sunucu kabulünden \($0) saniye sonra, bir kez" } ?? "Hemen"
+            let detail = call.name == "python_run" ? timing + "\n" + (a["code"] as? String ?? "") : (a["id"] as? String ?? "")
             return ApprovalRequest(title: call.name == "python_run" ? "Python kodu sunucuya gönderilsin mi?" : call.name == "python_cancel" ? "Python görevi iptal edilsin mi?" : "Python görevi sonucu okunsun mu?", detail: endpoint + "\n\n" + detail, chat: chat, icon:"terminal", alwaysKey:nil, alwaysLabel:"")
         case "research_papers":
             return ApprovalRequest(title: "Akademik indekslerde aransın mı?", detail: "Sorgu: \(a["query"] as? String ?? "")\n\nBu sorgu Crossref ve Europe PMC hizmetlerine gönderilir; kişisel veri içermemelidir.", chat: chat, icon: "books.vertical", alwaysKey: nil, alwaysLabel: "")

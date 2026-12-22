@@ -44,3 +44,7 @@ assert p.slides[0].shapes[0].text == "Kimya & analiz"
 assert "Numune <A>" in p.slides[0].shapes[1].text
 assert p.slides[1].shapes[0].text == "Sonuç"
 print("Independent Office readers, XML and ZIP CRC validation passed.")
+
+assert 'w:type="page"' in d.paragraphs[3]._p.xml
+assert s.auto_filter.ref == "A1:E3"
+assert p.slides[0].shapes[-1].text == "Kaynak A"
