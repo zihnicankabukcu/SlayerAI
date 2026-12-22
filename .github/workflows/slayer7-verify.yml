@@ -1,0 +1,45 @@
+name: Verify SlayerAI 7 source
+on:
+  push:
+    branches: [verify-slayer7-e25a09aa]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile and execute local checks
+        run: |
+          for f in SelfCheck TableTools ScientificTools; do
+            sed '/^import SlayerKit$/d' "Apps/SlayerAI.swiftpm/$f.swift" > "$RUNNER_TEMP/$f.swift"
+          done
+          { echo 'import Foundation'; sed -n '/^enum LocalAgentTools/,$p' Apps/SlayerAI.swiftpm/LocalAgentTools.swift; } > "$RUNNER_TEMP/LocalAgentTools.swift"
+          # Extract the real pure memory policy, not an iCloud/file-system mock.
+          { echo 'import Foundation'; echo 'enum MemoryStore {';
+            awk '/    enum Category:/{p=1} /    struct Note:/{p=0} p' Apps/SlayerAI.swiftpm/WorkspaceStore.swift;
+            awk '/    static func containsSecret\(/{p=1} /    static func write\(key:/{p=0} p' Apps/SlayerAI.swiftpm/WorkspaceStore.swift;
+            echo '}';
+          } > "$RUNNER_TEMP/MemoryPolicy.swift"
+          { echo "import Foundation"; sed -n '/^public struct AIUsageDelta:/,/^}/p' SlayerKit/Sources/SlayerKit/AIClient.swift; } > "$RUNNER_TEMP/UsageDelta.swift"
+          swiftc -parse-as-library -swift-version 5 "$RUNNER_TEMP/SelfCheck.swift" "$RUNNER_TEMP/TableTools.swift" "$RUNNER_TEMP/ScientificTools.swift" "$RUNNER_TEMP/MemoryPolicy.swift" "$RUNNER_TEMP/LocalAgentTools.swift" "$RUNNER_TEMP/UsageDelta.swift" SlayerKit/Sources/SlayerKit/AIProvider.swift SlayerKit/Sources/SlayerKit/AIUsageLedger.swift Apps/SlayerAI.swiftpm/FileSearchCore.swift Tests/SelfCheckFixtures.swift -o "$RUNNER_TEMP/self-check"
+          "$RUNNER_TEMP/self-check"
+      - name: Compile and run real parser fixtures
+        run: |
+          sed '/^import SlayerKit$/d' Apps/SlayerAI.swiftpm/ResearchTools.swift > "$RUNNER_TEMP/ResearchTools.swift"
+          swiftc -parse-as-library -swift-version 5 "$RUNNER_TEMP/ResearchTools.swift" Tests/ResearchFixtures.swift -o "$RUNNER_TEMP/research-tests"
+          "$RUNNER_TEMP/research-tests"
+      - name: Compile and execute specialist policy
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/ExpertCore.swift Tests/ExpertFixtures.swift -o "$RUNNER_TEMP/expert-fixtures"
+          "$RUNNER_TEMP/expert-fixtures"
+      - name: Build and generate native Office documents
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/DocumentZip.swift Apps/SlayerAI.swiftpm/DocumentEngine.swift Apps/SlayerAI.swiftpm/DocumentSlides.swift Tests/DocumentFixtures.swift -o /tmp/document-fixtures
+          /tmp/document-fixtures /tmp/slayer-documents
+      - name: Validate with independent Office libraries
+        run: |
+          python3 -m venv /tmp/slayer-doc-venv
+          /tmp/slayer-doc-venv/bin/pip install --disable-pip-version-check python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2
+          /tmp/slayer-doc-venv/bin/python Tests/validate_documents.py /tmp/slayer-documents
