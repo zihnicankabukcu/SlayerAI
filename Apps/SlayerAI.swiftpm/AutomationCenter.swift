@@ -8,7 +8,7 @@ import SlayerKit
 /// No model calls, network activity, HealthKit, file reads, or arbitrary unattended tools.
 @MainActor final class AutomationCenter: ObservableObject {
     static let shared = AutomationCenter()
-    nonisolated static let identifier = "com.zihnicankabukcu.slayerai.automation.refresh"
+    nonisolated static let identifier = (Bundle.main.bundleIdentifier ?? "") + ".automation.refresh"
     @Published private(set) var rules: [AutomationRule] = []
     @Published private(set) var error = ""
     @Published private(set) var scheduling = "NOT_REQUESTED"

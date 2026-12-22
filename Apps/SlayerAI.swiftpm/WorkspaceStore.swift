@@ -3,11 +3,12 @@ import Foundation
 /// The selected document-picker folder is device-specific. Its contents, not its
 /// security-scoped bookmark or API keys, are shared by iCloud Drive.
 final class WorkspaceStore {
+    static let workspaceName = WorkspacePathGuard.workspaceName(bundleID: Bundle.main.bundleIdentifier ?? "unidentified")
     static let bookmarkKey = "slayer.workspace.bookmark.v1"
     static let shared = WorkspaceStore()
     static var localRoot: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SlayerAI", isDirectory: true)
+            .appendingPathComponent(workspaceName, isDirectory: true)
     }
     let root: URL
     let cloud: Bool
@@ -41,6 +42,9 @@ final class WorkspaceStore {
             }
             // Only an empty workspace is seeded. Never merge/overwrite an existing
             // iCloud workspace with a device's unrelated local history.
+            if Self.workspaceName != "SlayerAI", selected.lastPathComponent != Self.workspaceName {
+                throw WorkspaceError("Bu uygulama için ayrı bir iCloud klasörü seç.")
+            }
             try Self.prepare(selected)
             root = selected; cloud = true; error = nil; scopedURL = selected
         } catch {
@@ -54,8 +58,8 @@ final class WorkspaceStore {
     deinit { scopedURL?.stopAccessingSecurityScopedResource() }
 
     static func selectForNextLaunch(_ url: URL) throws {
-        guard url.lastPathComponent == "SlayerAI" else {
-            throw WorkspaceError("iCloud Drive içinde SlayerAI adlı özel klasörü oluştur ve onu seç.")
+        guard url.lastPathComponent == workspaceName else {
+            throw WorkspaceError("iCloud Drive içinde \(workspaceName) adlı özel klasörü oluştur ve onu seç.")
         }
         guard url.startAccessingSecurityScopedResource() else { throw WorkspaceError("Klasöre erişim izni alınamadı.") }
         defer { url.stopAccessingSecurityScopedResource() }

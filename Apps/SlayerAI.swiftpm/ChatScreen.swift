@@ -27,6 +27,7 @@ private struct ChatBody: View {
     @AppStorage(ToolSettings.filesKey) private var fileTools = true
     @AppStorage(ToolSettings.foldersKey) private var folderTools = true
 
+    @State private var inspector = false
     @State private var voiceMode = false
     private var prompt: String {
         get { runner.draftText }
@@ -82,6 +83,7 @@ private struct ChatBody: View {
                     } label: {
                         Label(conversation?.personalContext == false ? "Kişisel bağlamı aç" : "Kişisel bağlamı kapat", systemImage: "brain")
                     }.disabled(runner.busy)
+                    Button { inspector = true } label: { Label("Araçlar ve görev", systemImage: "checklist") }
                     Button { filesSheet = true } label: { Label("Sohbet dosyaları", systemImage: "doc.on.doc") }
                     Button { exportSheet = true } label: { Label("Dışa aktar", systemImage: "square.and.arrow.up") }
                     Button { Task { await refresh() } } label: { Label("Sohbeti yenile", systemImage: "arrow.clockwise") }
@@ -120,6 +122,9 @@ private struct ChatBody: View {
             }
         }
         .onChange(of: photoItems) { _, items in loadPhotos(items) }
+        .sheet(isPresented: $inspector) {
+            ChatInspector(chatID: conversationID, runner: runner, personal: conversation?.personalContext != false)
+        }
         .sheet(isPresented: $exportSheet) {
             ArtifactExportSheet(initialName: "Sohbet", content: messages.map { m in
                 let date = m.date.map { ISO8601DateFormatter().string(from: $0) } ?? ""
@@ -413,7 +418,7 @@ private struct ChatBody: View {
     private var toolsLabel: String {
         let n = [webTools, fileTools, folderTools, imageTool && ai.hasKey(.openai)].filter { $0 }.count
         switch n {
-        case 0: return "Araç yok"
+        case 0: return "Hızlı araç ayarları"
         case 1: return webTools ? "Web" : (fileTools ? "Dosyalar" : (folderTools ? "Klasörler" : "Görsel"))
         default: return "Araçlar"
         }
@@ -831,6 +836,101 @@ private struct ChatPicture: View {
                     Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundStyle(.white, .gray).padding()
                 }.accessibilityLabel("Kapat")
             }
+        }
+    }
+}
+
+private struct ChatInspector: View {
+    let chatID: UUID
+    @ObservedObject var runner: ChatRunner
+    let personal: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var names: [String] = []
+    @State private var plan: AgentPlan?
+    @State private var issue: String?
+
+    private var canDraft: Bool {
+        !runner.busy && runner.draftText.isEmpty && runner.draftFiles.isEmpty &&
+        runner.editingID == nil && names.contains("task_plan_read")
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Son görev") {
+                    if let issue {
+                        Text(issue).foregroundStyle(.orange)
+                    } else if let plan {
+                        Text(plan.title).font(.headline)
+                        let done = plan.steps.filter { $0.state == "done" }.count
+                        ProgressView(value: Double(done), total: Double(max(plan.steps.count, 1)))
+                        Text("\(done)/\(plan.steps.count) adım · Modelin son kaydı").font(.caption)
+                        ForEach(plan.steps) { step in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(step.title)
+                                Text(status(step.state)).font(.caption).bold()
+                                if !step.note.isEmpty { Text(step.note).font(.footnote).foregroundStyle(.secondary) }
+                            }
+                        }
+                        if plan.state == "open" {
+                            Button("Devam mesajı hazırla") { prepare(plan) }.disabled(!canDraft)
+                            Text(canDraft ? "Taslağı sen gönderirsin. İşlemler için ayrıca onay gerekir." : "Görev okuma aracı açık, sohbet boşta ve mesaj alanı boş olmalı.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Text(plan.state == "done" ? "Tamamlandı olarak kaydedildi" : "İptal edildi")
+                        }
+                    } else {
+                        Text("Bu sohbette kayıtlı plan yok.").foregroundStyle(.secondary)
+                    }
+                }
+                Section("Sonraki mesaj · \(Set(names).count) araç") {
+                    Label(personal ? "Kişisel bağlama izin var" : "Kişisel bağlam kapalı", systemImage: "brain")
+                    Text("Liste ayarları yansıtır. Bağlantılar ve hesap izinleri sınanmadı.").font(.footnote)
+                    ForEach(CapabilityCore.inventory(names)) { group in
+                        if group.active.isEmpty {
+                            Text(group.title + " · Kapalı").foregroundStyle(.secondary)
+                        } else {
+                            DisclosureGroup("\(group.title) · \(group.active.count)") {
+                                ForEach(group.active, id: \.self) { name in
+                                    Text(name).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Araçlar ve görev")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Yenile") { reload() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Bitti") { dismiss() } }
+            }
+            .onAppear { reload() }
+            .onChange(of: runner.busy) { _, _ in reload() }
+        }
+    }
+
+    private func reload() {
+        names = runner.nextToolNames()
+        issue = nil
+        do { plan = try TaskJournal.plans(chatID).last }
+        catch { plan = nil; issue = "Plan okunamadı. \(error.localizedDescription)" }
+    }
+
+    private func prepare(_ selected: AgentPlan) {
+        reload()
+        guard canDraft, let plan, plan.id == selected.id, plan.state == "open",
+              plan.updated == selected.updated else { return }
+        runner.draftText = "Önce task_plan_read ile \(plan.id.uuidString) kimlikli açık planı kontrol et. Plan değişmişse dur ve bildir. Önceki dış işlemlerin sonucunu doğrula, belirsiz işlemleri tekrarlama. İlk eksik adımdan devam et. Bu mesaj yeni bir işlem onayı vermiyor."
+        dismiss()
+    }
+
+    private func status(_ state: String) -> String {
+        switch state {
+        case "done": return "Tamamlandı"
+        case "running": return "Başlatıldı"
+        case "blocked": return "Engel var"
+        default: return "Bekliyor"
         }
     }
 }

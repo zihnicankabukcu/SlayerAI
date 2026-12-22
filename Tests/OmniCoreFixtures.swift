@@ -13,6 +13,14 @@ import Foundation
         }
         precondition(ContextCore.excerpt(String(repeating: "x", count: 100), limit: 20).count == 20)
         precondition(ContextCore.budgeted(["abc","def"], budget: 5, maxRows: 2) == ["abc"])
+        let inventory = CapabilityCore.inventory(["create_image", "new_tool", "create_image", "memory_search"])
+        precondition(inventory.flatMap { $0.active }.sorted() == ["create_image", "memory_search", "new_tool"])
+        precondition(CapabilityCore.inventory([]).allSatisfy { $0.active.isEmpty })
+        for name in ["memory_write", "memory_search", "media_read", "media_search", "search_chats", "search_all_chats"] {
+            precondition(!CapabilityCore.allowed(name, personal: false))
+            precondition(CapabilityCore.allowed(name, personal: true))
+        }
+        precondition(CapabilityCore.allowed("chat_search_current", personal: false))
         let caps = CapabilityCore.report(names: ["scientific_calculate"], model: "test", memory: "off")
         precondition(caps.contains("scientific_calculate") && caps.contains("KAPALI"))
         let fixture = """

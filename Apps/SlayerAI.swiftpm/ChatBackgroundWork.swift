@@ -8,7 +8,7 @@ import BackgroundTasks
     // Only an explicit opt-in to the visible system UI may submit a continued task.
     nonisolated static let continuedPreferenceKey = "slayer.chat.visibleProcessingOptIn"
     private(set) var silentTimeExpired = false
-    private let identifier = "com.zihnicankabukcu.slayerai.chat." + UUID().uuidString
+    private let identifier = (Bundle.main.bundleIdentifier ?? "") + ".chat." + UUID().uuidString
     private var continuous: BGContinuedProcessingTask?
     private var fallback: UIBackgroundTaskIdentifier = .invalid
     private var ended = false
@@ -45,7 +45,7 @@ import BackgroundTasks
         guard UserDefaults.standard.bool(forKey: Self.continuedPreferenceKey),
               UIApplication.shared.applicationState != .background,
               let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String],
-              permitted.contains("com.zihnicankabukcu.slayerai.chat.*") else { return }
+              permitted.contains((Bundle.main.bundleIdentifier ?? "") + ".chat.*") else { return }
         let scheduler = BGTaskScheduler.shared
         guard scheduler.register(forTaskWithIdentifier: identifier, using: nil, launchHandler: { [weak self] task in
             guard let task = task as? BGContinuedProcessingTask else { task.setTaskCompleted(success: false); return }
