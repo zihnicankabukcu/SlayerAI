@@ -418,7 +418,9 @@ struct MediaDetailView: View {
             Section {
                 Text(entry.originalName)
                 Text(FileStore.sizeText(entry.originalSize) + " · " + entry.added.formatted()).font(.caption)
-                if entry.attachment.kind != .audio {
+                if entry.attachment.kind == .video, let clip = try? MediaArchive.originalURL(entry) {
+                    ClipPlayer(url: clip).id(entry.id)
+                } else if entry.attachment.kind != .audio {
                     ArchivePreview(entry: entry, large: true)
                 }
                 if let url = try? MediaArchive.originalURL(entry) { ShareLink(item: url) { Label("Orijinali paylaş", systemImage: "square.and.arrow.up") } }

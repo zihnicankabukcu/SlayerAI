@@ -21,6 +21,10 @@ jobs:
           kit=SlayerKit/Sources/SlayerKit
           swiftc -parse-as-library -swift-version 5 "$kit"/{AIClient,AIProvider,AIModelCatalog,AIReasoningPolicy}.swift Tests/GatewayFixtures.swift -o "$RUNNER_TEMP/gateway"
           "$RUNNER_TEMP/gateway"
+      - name: Verify video requests and response handling without billing
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/VideoCore.swift Tests/VideoFixtures.swift -o "$RUNNER_TEMP/video"
+          "$RUNNER_TEMP/video"
       - name: Validate archive and scoped memory deletion
         run: |
           app=Apps/SlayerAI.swiftpm

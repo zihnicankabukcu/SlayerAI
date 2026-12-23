@@ -117,12 +117,6 @@ enum FileStore {
         return try archived(Attachment(name: name, kind: .text, mime: "text/plain", stored: stored, size: data.count))
     }
 
-    static func remove(_ files: [Attachment]) {
-        // Paylaşılan çalışma alanında diğer cihazların referansları henüz gelmemiş olabilir.
-        guard !WorkspaceStore.shared.cloud else { return }
-        for a in files where MediaArchive.entry(a.id) == nil { try? FileManager.default.removeItem(at: url(for: a)) }
-    }
-
     static func decode(_ data: Data) -> String? {
         if let s = String(data: data, encoding: .utf8) { return s }
         if let s = String(data: data, encoding: .windowsCP1254), !s.contains("\u{0}") { return s }
@@ -266,6 +260,7 @@ enum FileStore {
     /// Hiçbir yerde kullanılmayan, bir günden eski dosyaları temizler (düzenlenen/silinen mesajların ekleri).
     private func sweepOrphans() {
         var used = Set(MediaArchive.entries().map { $0.attachment.stored })
+        for runner in runners.values { runner.draftFiles.forEach { used.insert($0.stored) } }
         for p in projects { p.files.forEach { used.insert($0.stored) } }
         for c in conversations {
             c.files.forEach { used.insert($0.stored) }
@@ -362,13 +357,12 @@ enum FileStore {
     }
 
     func deleteConversation(_ id: UUID) {
-        guard let c = conversation(id) else { return }
+        guard conversation(id) != nil else { return }
         runners[id]?.stop()
         runners[id] = nil
         do {
             try WorkspaceStore.remove(dir.appendingPathComponent("\(id.uuidString).json"), expected: chatBytes[id])
             chatBytes[id] = nil
-            FileStore.remove(c.files + c.messages.flatMap { $0.attachments ?? [] })
             conversations.removeAll { $0.id == id }
         } catch { loadError = error.localizedDescription }
     }
@@ -412,7 +406,6 @@ enum FileStore {
     func deleteProject(_ id: UUID) {
         for c in conversations where c.projectID == id { deleteConversation(c.id) }
         guard !conversations.contains(where: { $0.projectID == id }) else { return }
-        if let p = project(id) { FileStore.remove(p.files) }
         projects.removeAll { $0.id == id }
         saveProjects()
     }

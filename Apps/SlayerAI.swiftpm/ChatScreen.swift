@@ -53,6 +53,7 @@ private struct ChatBody: View {
     }
     @State private var capture = false
     @State private var studio = false
+    @State private var aiVideo = false
     @AppStorage("chat.appearance") private var appearance = "Okyanus"
     @AppStorage("chat.compact") private var compact = false
     @State private var pickingPhotos = false
@@ -146,6 +147,7 @@ private struct ChatBody: View {
                 catch { notice = error.localizedDescription }
             }.ignoresSafeArea()
         }
+        .sheet(isPresented: $aiVideo) { NavigationStack { AIVideoView(runner: runner) } }
         .sheet(isPresented: $studio) { MediaStudio(runner: runner) }
         .sheet(isPresented: $inspector) {
             ChatInspector(chatID: conversationID, runner: runner, personal: conversation?.personalContext != false)
@@ -388,6 +390,7 @@ private struct ChatBody: View {
                         if UIImagePickerController.isSourceTypeAvailable(.camera) {
                             Button { capture = true } label: { Label("Fotoğraf çek", systemImage: "camera") }
                         }
+                        Button { aiVideo = true } label: { Label("Yapay zekâyla video", systemImage: "film.stack") }
                         Button { studio = true } label: { Label("Web, PDF ve video", systemImage: "wand.and.stars") }
                         Button { pickingPhotos = true } label: { Label("Fotoğraf veya video", systemImage: "photo") }
                         Button { mediaSheet = true } label: { Label("Medya arşivi", systemImage: "photo.on.rectangle.angled") }
@@ -789,7 +792,6 @@ struct ChatFilesSheet: View {
                             let files = conversation?.files ?? []
                             let removed = offsets.map { files[$0] }
                             library.update(conversationID) { c in c.files.removeAll { f in removed.contains { $0.id == f.id } } }
-                            FileStore.remove(removed)
                         }
                     Button { importing = true } label: { Label("Dosya ekle", systemImage: "plus") }
                 } header: {
@@ -814,7 +816,7 @@ struct ChatFilesSheet: View {
                     for url in urls {
                         do {
                             let a = try FileStore.importFile(from: url)
-                            if a.kind == .image || a.kind == .video || a.kind == .audio { FileStore.remove([a]); error = "Görseller bağlam dosyası olamaz; mesaja ekle."; continue }
+                            if a.kind == .image || a.kind == .video || a.kind == .audio { error = "Görseller bağlam dosyası olamaz; mesaja ekle."; continue }
                             library.update(conversationID) { $0.files.append(a) }
                         } catch { self.error = error.localizedDescription }
                     }

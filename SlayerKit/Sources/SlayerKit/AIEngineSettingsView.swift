@@ -6,6 +6,7 @@ public struct AIEngineSettingsSections: View {
     @State private var keyDraft = ""
     @State private var testResult = ""
     @State private var testing = false
+    @State private var deleteKey: AIProvider?
 
     public init(engine: AIEngine) { self.engine = engine }
 
@@ -40,11 +41,15 @@ public struct AIEngineSettingsSections: View {
                 SecureField(engine.hasKey(p) ? "Değiştirmek için yeni anahtar yapıştır" : "API anahtarını yapıştır", text: $keyDraft)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 HStack {
-                    Button("Kaydet") { engine.setKey(keyDraft, for: p); keyDraft = "" }
+                    Button("Kaydet") { if engine.setKey(keyDraft, for: p) { keyDraft = "" } else { testResult = engine.status } }
                         .disabled(keyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
                     Spacer()
                     if engine.hasKey(p) {
-                        Button("Anahtarı sil", role: .destructive) { engine.setKey("", for: p) }
+                        Button("Anahtarı sil", role: .destructive) { deleteKey = p }
+                            .alert("API anahtarı silinsin mi?", isPresented: Binding(get: { deleteKey != nil }, set: { if !$0 { deleteKey = nil } }), presenting: deleteKey) { target in
+                                Button("Sil", role: .destructive) { engine.setKey("", for: target); testResult = engine.status }
+                                Button("Vazgeç", role: .cancel) {}
+                            } message: { target in Text(target.title + " anahtarı bu cihazdan kaldırılacak.") }
                     }
                 }
                 .buttonStyle(.borderless)

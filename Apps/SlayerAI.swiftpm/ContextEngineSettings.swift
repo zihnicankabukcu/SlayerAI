@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ContextEngineSettings: View {
+    @AppStorage("slayer.history.size") private var size = 90_000
     @AppStorage(ContextCore.styleKey) private var style = "adaptive"
     @AppStorage(ContextCore.lengthKey) private var length = "balanced"
     @AppStorage(ContextCore.recallKey) private var recall = true
@@ -23,6 +24,13 @@ struct ContextEngineSettings: View {
                 Text("Her ana model çağrısında bu azami değer istenir; düşünme tokenları da dahil olabilir. Bir araç döngüsünün toplamı daha yüksek olabilir. Sağlayıcı kendi sınırlarını uygular.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Geçmiş") {
+                Picker("Yakın geçmiş bütçesi", selection: $size) {
+                    Text("Ekonomik · 30 bin").tag(30_000)
+                    Text("Dengeli · 90 bin").tag(90_000)
+                    Text("Geniş · 180 bin").tag(180_000)
+                    Text("Çok geniş · 320 bin").tag(320_000)
+                }
+                Text("Yaklaşık karakter bütçesi. Ekler de yer tutar. Daha geniş geçmiş daha fazla ücret doğurabilir ve modelin sınırını aşabilir.").font(.caption).foregroundStyle(.secondary)
                 Toggle("Uzun sohbetten ilgili eski mesajları getir", isOn: $recall)
                 Toggle("Aynı projedeki diğer sohbetlerden otomatik bağlam getir", isOn: $projectRecall)
                 Text("Açılırsa ilgili eski kullanıcı sözleri seçili model sağlayıcısına gönderilir. Başka projeler ve kişisel bağlamı kapalı sohbetler otomatik aramaya dahil edilmez. Sohbet üstündeki beyin simgesi o sohbetin profil ve bellek kullanımını kapatır; sohbet kaydı veya API paylaşımının tamamı kapanmaz.").font(.caption).foregroundStyle(.secondary)

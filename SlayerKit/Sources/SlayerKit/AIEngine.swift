@@ -111,11 +111,19 @@ public struct AIUsage: Codable, Equatable, Sendable {
     public func setUtilityModel(_ m: String) { settings.utilityModels[provider.rawValue] = m }
     public func catalog(for p: AIProvider) -> [String] { settings.catalog[p.rawValue] ?? [] }
 
-    public func setKey(_ value: String, for p: AIProvider) {
-        AIKeychain.save(value, for: p)
+    @discardableResult public func setKey(_ value: String, for p: AIProvider) -> Bool {
+        guard AIKeychain.save(value, for: p) else {
+            status = "Anahtarlık güncellenemedi. Kaydı kontrol et."
+            return false
+        }
         refreshKeys()
+        guard value.isEmpty ? !hasKey(p) : AIKeychain.load(p) == value.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            status = "Anahtarın son durumu doğrulanamadı."
+            return false
+        }
         status = hasKey(p) ? "\(p.title) anahtarı kaydedildi." : "\(p.title) anahtarı silindi."
         if hasKey(p) { Task { await fetchModels(for: p) } }
+        return true
     }
 
     private func refreshKeys() {

@@ -82,17 +82,24 @@ public enum AIKeychain {
     // SLAYER AI'nin önceki sürümüyle aynı servis adı: kayıtlı Claude anahtarı korunur.
     private static let service = "com.slayerai.cloud"
 
-    public static func save(_ value: String, for provider: AIProvider) {
+    @discardableResult public static func save(_ value: String, for provider: AIProvider) -> Bool {
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                    kSecAttrService as String: service,
                                    kSecAttrAccount as String: provider.keychainAccount]
-        SecItemDelete(base as CFDictionary)
+        if value.isEmpty {
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
+        let update = [kSecValueData as String: Data(trimmed.utf8)]
+        let status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
         var add = base
         add[kSecValueData as String] = Data(trimmed.utf8)
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
     public static func load(_ provider: AIProvider) -> String {
