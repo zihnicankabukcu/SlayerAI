@@ -21,7 +21,7 @@ import Foundation
         let inventory = CapabilityCore.inventory(["create_image", "new_tool", "create_image", "memory_search"])
         precondition(inventory.flatMap { $0.active }.sorted() == ["create_image", "memory_search", "new_tool"])
         precondition(CapabilityCore.inventory([]).allSatisfy { $0.active.isEmpty })
-        for name in ["memory_write", "memory_search", "media_read", "media_search", "search_chats", "search_all_chats"] {
+        for name in ["memory_delete", "memory_write", "memory_search", "media_read", "media_search", "search_chats", "search_all_chats"] {
             precondition(!CapabilityCore.allowed(name, personal: false))
             precondition(CapabilityCore.allowed(name, personal: true))
         }

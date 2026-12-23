@@ -5,8 +5,9 @@ import UniformTypeIdentifiers
 import AVFoundation
 import Vision
 import Speech
+import QuickLookThumbnailing
 
-struct MediaEntry: Codable, Identifiable {
+struct MediaEntry: Codable, Identifiable, Equatable {
     var id: UUID { attachment.id }
     let attachment: Attachment
     let originalName: String
@@ -76,6 +77,37 @@ enum MediaArchive {
             return entry(id)
         }.sorted { $0.added > $1.added }
     }
+    private static let mutation = NSLock()
+
+    static func delete(_ selected: MediaEntry) throws {
+        mutation.lock()
+        defer { mutation.unlock() }
+        guard WorkspaceStore.shared.error == nil,
+              let archive = WorkspacePathGuard.existingChild("Media", in: WorkspaceStore.shared.root)
+        else { throw WorkspaceError("Medya klasörü kullanılamıyor.") }
+        var error: NSError?
+        var outcome: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: archive, options: [], error: &error) { directory in
+            outcome = Result {
+                try MediaDeletion.remove(in: directory, id: selected.id, category: selected.category,
+                                         file: selected.originalFile, expectedSize: selected.originalSize) { bytes in
+                    try JSONDecoder().decode(MediaEntry.self, from: bytes) == selected
+                }
+            }
+        }
+        if let error { throw error }
+        guard let outcome else { throw WorkspaceError("Arşive erişilemedi.") }
+        try outcome.get()
+    }
+
+    // An in-flight OCR, video, or chat task must not recreate deleted analysis.
+    private static func storeAnalysis(_ data: Data, id: UUID, suffix: String) throws {
+        mutation.lock()
+        defer { mutation.unlock() }
+        guard entry(id) != nil else { throw WorkspaceError("Medya arşivde bulunamadı.") }
+        try WorkspaceStore.write(data, to: analysisURL(id, suffix), compare: true)
+    }
+
     static func originalURL(_ e: MediaEntry) throws -> URL {
         guard ["Photos","Videos","Audio","Documents"].contains(e.category), e.originalFile.hasPrefix(e.id.uuidString),
               e.originalFile == (e.originalFile as NSString).lastPathComponent else { throw WorkspaceError("Geçersiz medya indeksi.") }
@@ -92,8 +124,7 @@ enum MediaArchive {
         return String(data: d, encoding: .utf8)
     }
     static func saveText(_ value: String, id: UUID, suffix: String) throws {
-        let url = try analysisURL(id, suffix)
-        try WorkspaceStore.write(Data(value.utf8), to: url, compare: true)
+        try storeAnalysis(Data(value.utf8), id: id, suffix: suffix)
     }
     static func frames(_ id: UUID) -> [MediaFrame] {
         guard let url = try? analysisURL(id, "frames.json"), let data = try? WorkspaceStore.read(url) else { return [] }
@@ -113,6 +144,7 @@ enum MediaArchive {
     }
     static func prepareAttachment(_ a: Attachment) async throws {
         try Task.checkCancellation()
+        guard entry(a.id) != nil else { return }
         if a.kind == .image, text(a.id, "ocr.txt") == nil, let data = FileStore.data(for: a) {
             let recognized = try await Task.detached(priority: .utility) { try ocr(data) }.value
             try Task.checkCancellation()
@@ -137,11 +169,11 @@ enum MediaArchive {
                   let bytes = UIImage(cgImage: frame.image).jpegData(compressionQuality: 0.8) else { continue }
             let suffix = "frame-" + UUID().uuidString + ".jpg"
             let url = try analysisURL(a.id, suffix)
-            try WorkspaceStore.write(bytes, to: url, compare: true)
+            try storeAnalysis(bytes, id: a.id, suffix: suffix)
             result.append(MediaFrame(file: url.lastPathComponent, seconds: frame.actualTime.seconds.isFinite ? frame.actualTime.seconds : t))
         }
         guard !result.isEmpty else { throw WorkspaceError("Video karesi çıkarılamadı.") }
-        try WorkspaceStore.write(JSONEncoder().encode(result), to: analysisURL(a.id, "frames.json"), compare: true)
+        try storeAnalysis(JSONEncoder().encode(result), id: a.id, suffix: "frames.json")
     }
     static func reports(_ id: UUID) -> [MediaAnalysis] {
         guard let dir = try? folder("Analysis"), let urls = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
@@ -153,7 +185,7 @@ enum MediaArchive {
     static func record(_ a: Attachment, text: String, model: String) throws {
         guard entry(a.id) != nil else { return }
         let r = MediaAnalysis(id: UUID(), mediaID: a.id, date: Date(), model: model, text: String(text.prefix(40_000)))
-        try WorkspaceStore.write(JSONEncoder().encode(r), to: analysisURL(a.id,"report-" + r.id.uuidString + ".json"), compare: true)
+        try storeAnalysis(JSONEncoder().encode(r), id: a.id, suffix: "report-" + r.id.uuidString + ".json")
     }
     static func search(_ query: String, allowedIDs: Set<UUID>? = nil) -> String {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -224,7 +256,90 @@ enum MediaArchive {
         }
     }
 }
+private struct ArchivePreview: View {
+    let entry: MediaEntry
+    var large = false
+    @State private var thumbnail: UIImage?
+
+    private var icon: String {
+        switch entry.attachment.kind {
+        case .image: return "photo"
+        case .video: return "film"
+        case .audio: return "waveform"
+        case .pdf: return "doc.richtext"
+        case .text: return "doc.text"
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let thumbnail {
+                Image(uiImage: thumbnail).resizable().aspectRatio(contentMode: large ? .fit : .fill)
+            } else {
+                Image(systemName: icon).font(.title2).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: large ? nil : 54, height: large ? 245 : 54)
+        .frame(maxWidth: large ? .infinity : nil)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(alignment: .bottomTrailing) {
+            if entry.attachment.kind == .video, thumbnail != nil {
+                Image(systemName: "play.circle.fill").foregroundStyle(.white, .black.opacity(0.6)).padding(4)
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: entry.id) {
+            thumbnail = nil
+            guard let url = try? MediaArchive.originalURL(entry) else { return }
+            let edge: CGFloat = large ? 1024 : 180
+            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: edge, height: edge),
+                                                       scale: 1, representationTypes: .thumbnail)
+            let preview = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request)
+            guard !Task.isCancelled else { return }
+            if let preview { thumbnail = preview.uiImage }
+            else if entry.attachment.kind == .image || entry.attachment.kind == .video {
+                let attachment = entry.attachment
+                let fallback = await Task.detached(priority: .utility) { FileStore.thumbnail(for: attachment) }.value
+                if !Task.isCancelled { thumbnail = fallback }
+            }
+        }
+    }
+}
+
+private struct ArchiveDeletion: ViewModifier {
+    @Binding var selection: MediaEntry?
+    var didDelete: () -> Void
+    @State private var failure: String?
+    @State private var deleting = false
+
+    func body(content: Content) -> some View {
+        content
+            .disabled(deleting)
+            .overlay { if deleting { ProgressView("Siliniyor…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
+            .alert("Arşivden silinsin mi?", isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } }), presenting: selection) { item in
+                Button("Arşivden sil", role: .destructive) {
+                    deleting = true
+                    Task { @MainActor in
+                        defer { deleting = false }
+                        do {
+                            try await Task.detached(priority: .userInitiated) { try MediaArchive.delete(item) }.value
+                            didDelete()
+                        } catch { failure = error.localizedDescription }
+                    }
+                }
+                Button("Vazgeç", role: .cancel) {}
+            } message: { item in
+                Text("“\(item.originalName)” arşivden orijinali ve analizleriyle silinecek. Bu işlem paylaşılan klasöre de yansır. Sohbetler ve ayrı ek kopyaları kalır. Bu kayda bağlı video kareleri ve transkriptler artık kullanılamaz.")
+            }
+            .alert("Silme tamamlanamadı", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("Tamam") {}
+            } message: { Text(failure ?? "") }
+    }
+}
+
 struct MediaLibraryView: View {
+    @State private var deletion: MediaEntry?
     var onAttach: ((Attachment) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var items: [MediaEntry] = []
@@ -252,20 +367,27 @@ struct MediaLibraryView: View {
                     || MediaArchive.reports(e.id).contains { $0.text.localizedCaseInsensitiveContains(query) })
                 }) { e in
                     NavigationLink {
-                        MediaDetailView(entry: e, onAttach: onAttach == nil ? nil : { a in onAttach?(a); dismiss() })
+                        MediaDetailView(entry: e, onAttach: onAttach == nil ? nil : { a in onAttach?(a); dismiss() }, didDelete: reload)
                     } label: {
                         HStack {
-                            Image(systemName: e.category == "Photos" ? "photo" : e.category == "Videos" ? "film" : e.category == "Audio" ? "waveform" : "doc")
+                            ArchivePreview(entry: e)
                             VStack(alignment: .leading) {
                                 Text(e.originalName).lineLimit(2)
                                 Text(e.added.formatted() + " · " + FileStore.sizeText(e.originalSize)).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
+                    .contextMenu {
+                        Button(role: .destructive) { deletion = e } label: { Label("Arşivden sil", systemImage: "trash") }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) { deletion = e } label: { Label("Sil", systemImage: "trash") }
+                    }
                 }
                 if items.isEmpty { Text("Arşiv henüz boş.").foregroundStyle(.secondary) }
             }
         }
+        .modifier(ArchiveDeletion(selection: $deletion, didDelete: reload))
         .navigationTitle("Medya Arşivi")
         .searchable(text: $query, prompt: "Dosya, OCR veya analiz ara")
         .task { reload() }
@@ -283,6 +405,9 @@ struct MediaLibraryView: View {
 struct MediaDetailView: View {
     let entry: MediaEntry
     var onAttach: ((Attachment) -> Void)?
+    var didDelete: () -> Void = {}
+    @Environment(\.dismiss) private var dismiss
+    @State private var deletion: MediaEntry?
     @StateObject private var speech = MediaSpeech()
     @State private var locale = "tr-TR"
     @State private var status = ""
@@ -293,8 +418,8 @@ struct MediaDetailView: View {
             Section {
                 Text(entry.originalName)
                 Text(FileStore.sizeText(entry.originalSize) + " · " + entry.added.formatted()).font(.caption)
-                if let image = FileStore.thumbnail(for: entry.attachment) {
-                    Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 300)
+                if entry.attachment.kind != .audio {
+                    ArchivePreview(entry: entry, large: true)
                 }
                 if let url = try? MediaArchive.originalURL(entry) { ShareLink(item: url) { Label("Orijinali paylaş", systemImage: "square.and.arrow.up") } }
                 if let onAttach { Button("Sohbete ekle") { onAttach(entry.attachment) } }
@@ -326,6 +451,17 @@ struct MediaDetailView: View {
             }
             Section("OCR, transkripsiyon ve saklanan yanıtlar") { Text(reportText).textSelection(.enabled).font(.callout) }
         }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(role: .destructive) { deletion = entry } label: {
+                    Label("Arşivden sil", systemImage: "trash")
+                }.disabled(busy || speech.busy)
+            }
+        }
+        .modifier(ArchiveDeletion(selection: $deletion) {
+            dismiss()
+            didDelete()
+        })
         .navigationTitle("Medya detayı")
         .task { reportText = MediaArchive.read(entry.id) }
         .onChange(of: speech.status) { _, _ in reportText = MediaArchive.read(entry.id) }

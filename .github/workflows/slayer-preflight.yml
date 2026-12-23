@@ -21,6 +21,22 @@ jobs:
           kit=SlayerKit/Sources/SlayerKit
           swiftc -parse-as-library -swift-version 5 "$kit"/{AIClient,AIProvider,AIModelCatalog,AIReasoningPolicy}.swift Tests/GatewayFixtures.swift -o "$RUNNER_TEMP/gateway"
           "$RUNNER_TEMP/gateway"
+      - name: Validate archive and scoped memory deletion
+        run: |
+          app=Apps/SlayerAI.swiftpm
+          swiftc -parse-as-library -swift-version 5 "$app/WorkspacePathGuard.swift" "$app/MediaDeletion.swift" Tests/MediaDeletionFixtures.swift -o "$RUNNER_TEMP/media"
+          "$RUNNER_TEMP/media"
+          swiftc -parse-as-library -swift-version 5 "$app"/{WorkspacePathGuard,WorkspaceStore,MemoryGraphCore,ContextCore,RelevanceSearch,MemoryDeletion}.swift Tests/MemoryDeletionFixtures.swift -o "$RUNNER_TEMP/delete-memory"
+          "$RUNNER_TEMP/delete-memory"
+      - name: Check automation thresholds and provider switching
+        run: |
+          app=Apps/SlayerAI.swiftpm
+          swiftc -parse-as-library -swift-version 5 "$app/AutomationCore.swift" Tests/AutomationCheckFixtures.swift -o "$RUNNER_TEMP/checks"
+          "$RUNNER_TEMP/checks"
+          kit=SlayerKit/Sources/SlayerKit
+          { echo 'import Foundation'; sed -n '/^public struct AIEngineSettings:/,/^}/p' "$kit/AIEngine.swift"; } > "$RUNNER_TEMP/AIEngineSettings.swift"
+          swiftc -parse-as-library -swift-version 5 "$kit/AIProvider.swift" "$RUNNER_TEMP/AIEngineSettings.swift" Tests/ProviderSwitchFixtures.swift -o "$RUNNER_TEMP/provider-switch"
+          "$RUNNER_TEMP/provider-switch"
       - name: Verify expert budget and research records
         run: |
           app=Apps/SlayerAI.swiftpm
