@@ -216,6 +216,8 @@ struct FolderRef: Codable, Identifiable, Equatable {
         let spoken = Self.plain(text)
         guard !spoken.isEmpty else { return }
         let u = AVSpeechUtterance(string: spoken)
+        let speed = UserDefaults.standard.double(forKey:"voice.rate")
+        if (0.75...1.5).contains(speed) { u.rate = AVSpeechUtteranceDefaultSpeechRate * Float(speed) }
         let lang = NLLanguageRecognizer.dominantLanguage(for: spoken)?.rawValue ?? "tr"
         u.voice = AVSpeechSynthesisVoice(language: lang == "tr" ? "tr-TR" : lang) ?? AVSpeechSynthesisVoice(language: "tr-TR")
         speaking = id

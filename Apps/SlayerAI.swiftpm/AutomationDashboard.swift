@@ -23,7 +23,12 @@ struct AutomationDashboard: View {
     @State private var removing: UUID?
     @State private var battery = 20
     @State private var requests = "100"
+    @State private var daily = "50"
+    @State private var tokens = "1000000"
+    @State private var preview = ""
     private var threshold: Int? {
+        if kind == .dailyRequests { return Int(daily) }
+        if kind == .monthlyTokens { return Int(tokens) }
         if kind == .battery { return battery }
         if kind == .monthlyRequests { return Int(requests) }
         return nil
@@ -38,6 +43,10 @@ struct AutomationDashboard: View {
     @ViewBuilder private var checkSettings: some View {
         if kind == .battery {
             Stepper("Pil eşiği %\(battery)", value: $battery, in: 1...100)
+        } else if kind == .dailyRequests {
+            LabeledContent("Günlük yanıt eşiği") { TextField("1–10.000", text:$daily).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
+        } else if kind == .monthlyTokens {
+            LabeledContent("Token eşiği") { TextField("1–1 milyar",text:$tokens).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
         } else if kind == .monthlyRequests {
             HStack {
                 Text("Yanıt eşiği")
@@ -45,6 +54,15 @@ struct AutomationDashboard: View {
             }
         }
         Text(kind.hint).font(.footnote).foregroundStyle(.secondary)
+        if kind.isCheck && kind != .selfCheck {
+            Button {
+                let rule = AutomationRule(title:"Önizleme",kind:kind,recurrence:.once,notify:.never,next:Date(),threshold:threshold)
+                preview = center.read(rule).report
+            } label: { Label("Planlamadan ölç",systemImage:"gauge.with.dots.needle.50percent") }
+            .disabled([AutomationKind.battery,.monthlyRequests,.monthlyTokens,.dailyRequests].contains(kind) && !kind.validThreshold(threshold ?? 0))
+            .onChange(of:threshold) { _,_ in preview = "" }
+            if !preview.isEmpty { Text(preview).font(.callout).textSelection(.enabled) }
+        }
     }
     var body: some View {
         List {
@@ -54,6 +72,7 @@ struct AutomationDashboard: View {
                     ForEach(AutomationKind.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 .onChange(of: kind) { next in
+                    preview = ""
                     if !next.allowedRepeats.contains(recurrence) { recurrence = .daily }
                 }
                 checkSettings
@@ -87,14 +106,21 @@ struct AutomationDashboard: View {
                     Text(rule.kind == .reminder ? "İlk bildirim zamanı" : "Planlanan zaman").font(.caption)
                     Text(rule.next, style: .date) + Text(" · ") + Text(rule.next, style: .time)
                     if rule.kind == .reminder { Text(rule.registration + " · Teslimat izlenmez.").font(.caption) }
-                    ForEach(Array(rule.runs.reversed())) { run in
-                        DisclosureGroup {
-                            Text("Planlanan: " + run.scheduled.formatted())
-                            Text(run.report).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
-                            Text("Bildirim: " + run.notification).font(.caption)
-                        } label: {
-                            Label(run.status + " · " + run.actual.formatted(), systemImage:run.status == "PASS" ? "checkmark.circle" : "exclamationmark.circle")
-                        }
+                    if let last = rule.runs.last {
+                        Text(last.report).lineLimit(2).font(.callout).foregroundStyle(.secondary)
+                    }
+                    if rule.kind.isCheck {
+                        DisclosureGroup("Çalışma geçmişi · \(rule.runs.count)") {
+                            ForEach(Array(rule.runs.reversed())) { run in
+                                DisclosureGroup {
+                                    Text("Planlanan: " + run.scheduled.formatted())
+                                    Text(run.report).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
+                                    Text("Bildirim: " + run.notification).font(.caption)
+                                } label: {
+                                    Label(run.status + " · " + run.actual.formatted(), systemImage:run.status == "PASS" ? "checkmark.circle" : "exclamationmark.circle")
+                                }
+                            }
+                        }.disabled(rule.runs.isEmpty)
                     }
                     if rule.active {
                         Button("Otomasyonu durdur", role:.destructive) { feedback = center.cancel(rule.id) }.disabled(center.busy)

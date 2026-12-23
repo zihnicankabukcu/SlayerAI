@@ -108,7 +108,7 @@ import SlayerKit
         scheduleRefresh()
         return "SCHEDULED · Denetim kaydedildi. ID: " + item.id.uuidString + " · " + scheduling
     }
-    private func read(_ rule: AutomationRule) -> AutomationReading {
+    func read(_ rule: AutomationRule) -> AutomationReading {
         switch rule.kind {
         case .selfCheck:
             let checks = SelfCheck.run()
@@ -121,6 +121,16 @@ import SlayerKit
             defer { if !wasMonitoring { device.isBatteryMonitoringEnabled = false } }
             let level = device.batteryLevel
             return .evaluate(rule, value: (0...1).contains(level) ? Int((level * 100).rounded()) : nil)
+        case .dailyRequests:
+            let count = AssistantAI.engine.usageEvents.filter { Calendar.current.isDateInToday($0.date) }.count
+            return .evaluate(rule,value:count)
+        case .monthlyTokens:
+            let usage = AssistantAI.engine.usage
+            let total = usage.input.addingReportingOverflow(usage.output)
+            guard !total.overflow else { return .evaluate(rule,value:nil) }
+            return .evaluate(rule,value:usage.month == AIUsage.currentMonth ? total.partialValue : 0)
+        case .lowPower:
+            return .evaluate(rule,value:ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0)
         case .monthlyRequests:
             let usage = AssistantAI.engine.usage
             return .evaluate(rule, value: usage.month == AIUsage.currentMonth ? usage.requests : 0)
@@ -193,7 +203,7 @@ import SlayerKit
     }
     nonisolated static let definitions: [AITool] = [
         AITool(name:"automation_list", description:"Bu cihazda yalnız mevcut sohbetin otomasyonlarını ve son gerçek sonuçlarını listele.", schema:#"{"type":"object","properties":{}}"#),
-        AITool(name:"automation_create", description:"Kullanıcının açık istediği yerel hatırlatıcı veya denetim planı oluştur. start ISO8601 ve açık saat dilimi (Z veya +03:00). reminder için always ve once/daily/weekly gerekir. Denetimler iOS izin verdiğinde çalışır. battery için threshold %1–100 (≤), monthlyRequests için yerel aylık tüm sağlayıcıların toplam API yanıt sayısı 1–1000000 (≥) zorunlu. thermal ciddi/kritik ısınma, selfCheck sistem testi. Diğer türlerde threshold ekleme. failure uyarı veya hatada bildirir. Onay gerekir; genel AI görevleri, ağ veya HealthKit çalıştırmaz.", schema:#"{"type":"object","properties":{"title":{"type":"string","maxLength":160},"kind":{"type":"string","enum":["reminder","selfCheck","thermal","battery","monthlyRequests"]},"threshold":{"type":"integer","minimum":1,"maximum":1000000},"start":{"type":"string"},"repeat":{"type":"string","enum":["once","hourly","sixHourly","daily","weekly"]},"notify":{"type":"string","enum":["always","failure","never"]}},"required":["title","kind","start","repeat","notify"]}"#),
+        AITool(name:"automation_create", description:"Kullanıcının açık istediği yerel hatırlatıcı veya denetim planı oluştur. start ISO8601 ve açık saat dilimi (Z veya +03:00). reminder için always ve once/daily/weekly gerekir. Denetimler iOS izin verdiğinde çalışır. battery için threshold %1–100 (≤), monthlyRequests için yerel aylık tüm sağlayıcıların toplam API yanıt sayısı 1–1000000 (≥) zorunlu. dailyRequests için gün içi kayıtlı yanıt eşiği 1–10000, monthlyTokens için ay içi giriş ve çıkış token eşiği 1–1000000000 gerekir. lowPower düşük güç modu, thermal ciddi/kritik ısınma, selfCheck sistem testi. Diğer türlerde threshold ekleme. failure uyarı veya hatada bildirir. Onay gerekir; genel AI görevleri, ağ veya HealthKit çalıştırmaz.", schema:#"{"type":"object","properties":{"title":{"type":"string","maxLength":160},"kind":{"type":"string","enum":["reminder","selfCheck","thermal","battery","monthlyRequests","dailyRequests","monthlyTokens","lowPower"]},"threshold":{"type":"integer","minimum":1,"maximum":1000000000},"start":{"type":"string"},"repeat":{"type":"string","enum":["once","hourly","sixHourly","daily","weekly"]},"notify":{"type":"string","enum":["always","failure","never"]}},"required":["title","kind","start","repeat","notify"]}"#),
         AITool(name:"automation_report", description:"Bu sohbetteki otomasyonun son gerçek yerel denetim raporunu UUID ile oku.", schema:#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#),
         AITool(name:"automation_cancel", description:"Bu sohbetteki otomasyonu UUID ile durdur; yalnız kullanıcı açıkça istediğinde. Geçmişi korur.", schema:#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#)
     ]
