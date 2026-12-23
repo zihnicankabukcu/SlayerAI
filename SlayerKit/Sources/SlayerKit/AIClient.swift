@@ -130,23 +130,60 @@ struct AIClient {
         }
 
         var result = Result()
+        var marker = false
         for try await line in bytes.lines {
             try Task.checkCancellation()
             guard line.hasPrefix("data:") else { continue }
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
+            if payload == "[DONE]" { marker = true; break }
+            if payload.isEmpty { continue }
             guard let data = payload.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw AIError.message("Yanıt akışında bozuk veri alındı.")
+            }
+            if obj["type"] as? String == "message_stop" { marker = true; break }
+            if obj["error"] != nil { throw AIError.message("Sağlayıcı akış sırasında hata bildirdi.") }
             if provider == .anthropic { Self.parseAnthropic(obj, into: &result) } else { Self.parseOpenAI(obj, into: &result) }
             onText(result.text)
-            if shouldStop(result.text) { break }
+            if shouldStop(result.text), result.calls.isEmpty, result.error == nil { return result }
         }
         if provider.isGateway && result.error != nil { throw AIError.message("\(provider.title) yanıt akışında hata bildirdi.") }
         if let e = result.error, result.text.isEmpty, result.toolCalls.isEmpty { throw AIError.message("\(provider.title) hatası: " + e) }
         if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && result.stopReason == "max_tokens" && result.toolCalls.isEmpty {
             throw AIError.message("Model cevap yazmadan önce düşünme bütçesini bitirdi. Düşünme eforunu düşür ya da tekrar dene.")
         }
+        try Self.validateEnd(result, provider: provider, marker: marker)
         return result
+    }
+
+    // A transport EOF alone must never authorize execution of a tool.
+    static func validateEnd(_ result: Result, provider: AIProvider, marker: Bool) throws {
+        guard result.error == nil else { throw AIError.message("Yanıt akışında hata oluştu.") }
+        let reason = result.stopReason ?? ""
+        if reason == "max_tokens" || reason == "model_context_window_exceeded" || reason == "pause_turn" {
+            throw AIError.message("Model sınırına ulaşıldı. Yanıt yarıda kaldı. Kaldığı yerden devam etmesini isteyebilirsin.")
+        }
+        let valid = provider == .anthropic
+            ? ["end_turn","stop_sequence","tool_use","refusal"].contains(reason) && marker
+            : ["stop","tool_calls","content_filter"].contains(reason) || (reason.isEmpty && marker && result.calls.isEmpty)
+        guard valid else { throw AIError.message("Yanıt akışı tamamlanmadı. Bu adımın araçları çalıştırılmadı.") }
+        if !result.calls.isEmpty {
+            guard reason == (provider == .anthropic ? "tool_use" : "tool_calls") else {
+                throw AIError.message("Araç çağrısı tamamlanmadı.")
+            }
+        }
+        try validateCalls(result)
+    }
+
+    static func validateCalls(_ result: Result) throws {
+        var ids = Set<String>()
+        for call in result.calls.values {
+            let args = call.json.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !call.name.isEmpty, !call.id.isEmpty, ids.insert(call.id).inserted,
+                  (try? JSONSerialization.jsonObject(with: Data((args.isEmpty ? "{}" : args).utf8))) is [String: Any] else {
+                throw AIError.message("Eksik veya yinelenen araç çağrısı çalıştırılmadı.")
+            }
+        }
     }
 
     // MARK: OpenAI Responses (GPT-6 araç döngüsü)
@@ -248,14 +285,12 @@ struct AIClient {
                 if kind == "response.failed" {
                     throw AIError.message(result.error ?? "Responses API: model isteği başarısız.")
                 }
-                if kind == "response.incomplete" {
-                    // Eksik bir araç çağrısını hiçbir zaman çalıştırma.
-                    if result.stopReason == "max_tokens" && result.calls.isEmpty && !result.text.isEmpty {
-                        terminal = true
-                    } else {
-                        throw AIError.message("Responses API: yanıt tamamlanmadı (\(result.stopReason ?? "bilinmeyen neden")).")
-                    }
-                } else { terminal = true }
+                guard kind == "response.completed" else {
+                    onText(result.text)
+                    throw AIError.message("Yanıt sağlayıcı tarafından yarıda kesildi. Eksik araç çağrıları çalıştırılmadı.")
+                }
+                try Self.validateCalls(result)
+                terminal = true
                 onText(result.text)
             case "error":
                 let detail = obj["message"] as? String ?? (obj["error"] as? [String: Any])?["message"] as? String ?? "bilinmeyen hata"

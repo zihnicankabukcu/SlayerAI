@@ -34,7 +34,6 @@ struct ProjectScreen: View {
                         .onDelete { offsets in
                             let removed = offsets.map { project.files[$0] }
                             library.updateProject(projectID) { p in p.files.removeAll { f in removed.contains { $0.id == f.id } } }
-                            FileStore.remove(removed)
                         }
                     Button { importing = true } label: { Label("Dosya ekle", systemImage: "plus") }
                     if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(.orange) }
@@ -72,7 +71,7 @@ struct ProjectScreen: View {
                     for url in urls {
                         do {
                             let a = try FileStore.importFile(from: url)
-                            if a.kind == .image || a.kind == .video || a.kind == .audio { FileStore.remove([a]); error = "Görseller proje dosyası olamaz; sohbette mesaja ekle."; continue }
+                            if a.kind == .image || a.kind == .video || a.kind == .audio { error = "Görseller proje dosyası olamaz; sohbette mesaja ekle."; continue }
                             library.updateProject(projectID) { $0.files.append(a) }
                         } catch { self.error = error.localizedDescription }
                     }

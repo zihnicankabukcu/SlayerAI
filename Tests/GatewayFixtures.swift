@@ -20,6 +20,23 @@ import Foundation
             precondition(body["model"] as? String == model && body["stream"] as? Bool == true && body["tools"] == nil)
             precondition(!AIClient.describe(provider: p, status: 429, body: "fixture-secret").contains("fixture-secret"))
         }
+        var cut = AIClient.Result()
+        func rejected(_ p: AIProvider, _ marker: Bool) -> Bool {
+            do { try AIClient.validateEnd(cut, provider: p, marker: marker); return false } catch { return true }
+        }
+        precondition(rejected(.openai,false))
+        cut.stopReason = "end_turn"
+        precondition(rejected(.anthropic,false))
+        try AIClient.validateEnd(cut,provider:.anthropic,marker:true)
+        cut.stopReason = "max_tokens"
+        precondition(rejected(.anthropic,true))
+        cut.calls[0] = AIClient.Partial(id:"a",name:"calculate",json:"{")
+        cut.stopReason = "tool_calls"
+        precondition(rejected(.openai,true))
+        cut.calls[0]?.json = "{}"
+        try AIClient.validateEnd(cut,provider:.openai,marker:true)
+        cut.calls[1] = cut.calls[0]
+        precondition(rejected(.openai,true))
         var result = AIClient.Result()
         AIClient.parseOpenAI(["choices": [["delta": ["content": "Merhaba"]]]], into: &result)
         precondition(result.text == "Merhaba")
