@@ -675,7 +675,17 @@ struct ProfileEditor: View {
     }
 }
 
+private extension Library {
+    func memoryScopeLabel(_ id: UUID?) -> String {
+        guard let id else { return "Genel" }
+        let name = project(id)?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let suffix = String(id.uuidString.prefix(8))
+        return name.isEmpty ? "Proje · \(suffix)" : "\(name) · \(suffix)"
+    }
+}
+
 struct MemoryOverview: View {
+    @EnvironmentObject private var library: Library
     @State private var notes: [MemoryStore.Note] = []
     @State private var conflicts = Set<String>()
     @State private var query = ""
@@ -711,7 +721,7 @@ struct MemoryOverview: View {
                                     } else {
                                         Text(note.value).lineLimit(3)
                                     }
-                                    Text((note.projectID == nil ? "Genel · " : "Proje · ") + note.date.formatted()).font(.caption).foregroundStyle(.secondary)
+                                    Text(library.memoryScopeLabel(note.projectID) + " · " + note.date.formatted()).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -740,6 +750,7 @@ struct MemoryOverview: View {
 }
 
 private struct MemoryRecordHistory: View {
+    @EnvironmentObject private var library: Library
     let key: String
     let projectID: UUID?
     @Environment(\.dismiss) private var dismiss
@@ -753,6 +764,7 @@ private struct MemoryRecordHistory: View {
 
     var body: some View {
         List {
+            Label(library.memoryScopeLabel(projectID), systemImage: projectID == nil ? "globe" : "folder")
             if contested {
                 Section("Çelişki") {
                     Label("Birden fazla güncel aday var. Asistan kesin bilgi olarak kullanmaz.", systemImage: "exclamationmark.triangle")
@@ -806,6 +818,7 @@ private struct MemoryRecordHistory: View {
                             VStack(alignment: .leading) {
                                 Text(note.key).font(.headline)
                                 Text(note.value).lineLimit(2).font(.caption)
+                                Text(library.memoryScopeLabel(note.projectID)).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -823,6 +836,7 @@ private struct MemoryRecordHistory: View {
 }
 
 private struct MemoryRemovalButton: View {
+    @EnvironmentObject private var library: Library
     let target: MemoryDeletion.Target
     let title: String
     let onFinish: () -> Void
@@ -860,7 +874,7 @@ private struct MemoryRemovalButton: View {
                 }
             }
             Button("Vazgeç", role: .cancel) {}
-        } message: { plan in Text(plan.message) }
+        } message: { plan in Text(plan.message(projectName: { library.project($0)?.name })) }
         .alert("Silme tamamlanamadı", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("Tamam") { onFinish() }
         } message: { Text(problem ?? "") }

@@ -537,7 +537,7 @@ enum AssistantPrompts {
                 return "HATA: Silme isteği iptal edildi."
             }
             let approval = ApprovalRequest(title: "Hafıza kaydı ve geçmişi silinsin mi?",
-                detail: plan.message, chat: chat.title, icon: "trash", alwaysKey: nil)
+                detail: plan.message(projectName: { library.project($0)?.name }), chat: chat.title, icon: "trash", alwaysKey: nil)
             guard await ApprovalCenter.shared.request(approval), !Task.isCancelled,
                   UIApplication.shared.applicationState == .active,
                   let latest = library.conversation(id), latest.personalContext != false,

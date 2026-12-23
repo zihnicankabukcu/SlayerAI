@@ -35,11 +35,17 @@ struct MemoryDeletion: Sendable {
     private let revisions: [Revision]
     private let workspace: URL
     private var count: Int { Set(revisions.map(\.scopeKey)).count }
-    var message: String {
+    func message(projectName: (UUID) -> String?) -> String {
         let name: String
         switch target {
         case .all: name = "Genel ve tüm projelerdeki \(count) kayıt"
-        case let .record(key, project): name = key + (project.map { " · Proje " + $0.uuidString } ?? " · Genel")
+        case let .record(key, project):
+            if let project {
+                let label = projectName(project) ?? "Proje"
+                name = "\(key) · \(label) · \(project.uuidString.prefix(8))"
+            } else {
+                name = key + " · Genel"
+            }
         }
         return "\(name)\n\(revisions.count) sürüm etkin çalışma alanından kalıcı olarak silinecek. Bu işlem geri alınamaz. Sohbet geçmişi, profil metni ve dosyalar korunur."
     }

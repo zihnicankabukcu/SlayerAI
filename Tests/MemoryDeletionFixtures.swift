@@ -32,6 +32,8 @@ import Foundation
         mustFail { _ = try MemoryDeletion.Target.forChat(key: key, scope: "all", project: project) }
         let selection = try MemoryDeletion.Target.forChat(key: key, scope: "project", project: project)
         let stale = try MemoryDeletion.prepare(selection, in: root)
+        let confirmation = stale.message(projectName: { $0 == project ? "Test A" : nil })
+        precondition(confirmation.contains("Test A") && confirmation.contains(key) && confirmation.contains(String(project.uuidString.prefix(8))))
         let newer = try add(key, "projects/", project)
         mustFail { try stale.commit() }
         precondition(exists(local) && exists(newer))

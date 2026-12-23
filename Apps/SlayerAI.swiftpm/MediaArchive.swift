@@ -377,6 +377,9 @@ struct MediaLibraryView: View {
                             }
                         }
                     }
+                    .contextMenu {
+                        Button(role: .destructive) { deletion = e } label: { Label("Arşivden sil", systemImage: "trash") }
+                    }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) { deletion = e } label: { Label("Sil", systemImage: "trash") }
                     }
