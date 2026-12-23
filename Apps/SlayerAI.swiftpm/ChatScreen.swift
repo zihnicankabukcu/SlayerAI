@@ -54,6 +54,8 @@ private struct ChatBody: View {
     @State private var capture = false
     @State private var studio = false
     @State private var aiVideo = false
+    @State private var comparing = false
+    @State private var finding = false
     @AppStorage("chat.appearance") private var appearance = "Okyanus"
     @AppStorage("chat.compact") private var compact = false
     @State private var pickingPhotos = false
@@ -147,6 +149,8 @@ private struct ChatBody: View {
                 catch { notice = error.localizedDescription }
             }.ignoresSafeArea()
         }
+        .sheet(isPresented: $comparing) { NavigationStack { ModelComparison(runner:runner, chatID:conversationID) } }
+        .sheet(isPresented: $finding) { NavigationStack { PassageSearch(runner:runner, chatID:conversationID) } }
         .sheet(isPresented: $aiVideo) { NavigationStack { AIVideoView(runner: runner) } }
         .sheet(isPresented: $studio) { MediaStudio(runner: runner) }
         .sheet(isPresented: $inspector) {
@@ -313,22 +317,38 @@ private struct ChatBody: View {
         }
     }
 
+    private func shortcut(_ title:String, _ icon:String, _ tint:Color, action:@escaping () -> Void) -> some View {
+        Button(action:action) {
+            VStack(alignment:.leading,spacing:16) {
+                Image(systemName:icon).font(.title3.weight(.medium)).foregroundStyle(tint)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).multilineTextAlignment(.leading)
+            }
+            .padding(16)
+            .frame(maxWidth:.infinity,minHeight:102,alignment:.leading)
+            .background(LinearGradient(colors:[tint.opacity(0.12),AssistantTheme.surface],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:20))
+            .overlay { RoundedRectangle(cornerRadius:20).stroke(tint.opacity(0.17),lineWidth:1) }
+        }.buttonStyle(.plain).disabled(blocked || editing != nil || voiceMode)
+    }
+
     private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "waveform")
-                .font(.system(size: 32, weight: .medium))
-                .foregroundStyle(AssistantTheme.accent)
-                .frame(width: 68, height: 68)
-                .background(AssistantTheme.accent.opacity(0.09), in: Circle())
-            Text("Ne konuşalım?")
-                .font(.largeTitle.weight(.semibold))
-            Text(ai.isReady ? "Bir mesaj yaz, dosya ekle veya sesli sohbeti başlat." : ai.readinessHint)
-                .foregroundStyle(ai.isReady ? AssistantTheme.dim : .orange)
-            if !ai.isReady { Button("Ayarları aç") { app.settingsOpen = true }.buttonStyle(.borderedProminent) }
+        VStack(alignment:.leading,spacing:20) {
+            Label(ai.provider.title,systemImage:"waveform")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(ChatPalette.color(appearance))
+            Text("Ne üzerinde çalışalım?").font(.largeTitle.weight(.semibold))
+            if !ai.isReady {
+                Text(ai.readinessHint).foregroundStyle(.orange)
+                Button("Ayarları aç") { app.settingsOpen = true }.buttonStyle(.borderedProminent)
+            }
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:136,maximum:280),spacing:12)],spacing:12) {
+                shortcut("Model karşılaştır","rectangle.split.2x1",.cyan) { comparing = true }
+                shortcut("Dosyalarda ara","doc.text.magnifyingglass",.mint) { finding = true }
+                shortcut("Video oluştur","film.stack",.purple) { aiVideo = true }
+                shortcut("Medya arşivi","photo.on.rectangle.angled",.orange) { mediaSheet = true }
+            }
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.top, 76)
+        .frame(maxWidth:620,alignment:.leading)
+        .frame(maxWidth:.infinity)
+        .padding(.top,36)
     }
 
     // MARK: Giriş çubuğu
@@ -386,6 +406,8 @@ private struct ChatBody: View {
                         if imageTool && ai.hasKey(.openai) && prompt.isEmpty {
                             Button { prompt = "Görsel oluştur: " } label: { Label("Görsel oluştur", systemImage: "photo.badge.plus") }
                         }
+                        Button { comparing = true } label: { Label("Model karşılaştır",systemImage:"rectangle.split.2x1") }
+                        Button { finding = true } label: { Label("Dosyalarda ara",systemImage:"doc.text.magnifyingglass") }
                         Button { importing = true } label: { Label("Dosya", systemImage: "paperclip") }
                         if UIImagePickerController.isSourceTypeAvailable(.camera) {
                             Button { capture = true } label: { Label("Fotoğraf çek", systemImage: "camera") }
