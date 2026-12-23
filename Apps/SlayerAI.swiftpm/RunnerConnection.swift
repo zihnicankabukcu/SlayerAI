@@ -65,6 +65,18 @@ struct RunnerJob: Codable, Identifiable {
     let updated: Double
     let output: String?
     let exit_code: Int?
+    var label: String {
+        switch state {
+        case "queued": return "Sırada"
+        case "running": return "Çalışıyor"
+        case "succeeded": return "Tamamlandı"
+        case "failed": return "Başarısız"
+        case "interrupted": return "Kesildi"
+        case "cancelled": return "İptal edildi"
+        case "timed_out": return "Zaman aşımı"
+        default: return state
+        }
+    }
     var settled: Bool { ["succeeded","failed","cancelled","interrupted","timed_out"].contains(state) }
 }
 private struct RunnerJobList: Codable { let jobs: [RunnerJob] }
@@ -164,6 +176,9 @@ enum RunnerTools {
 }
 
 struct RunnerSettingsView: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var monitor = false
+    @State private var refreshed: Date?
     @State private var endpoint = RunnerConnection.endpointText
     @State private var token = ""
     @State private var status = ""
@@ -177,21 +192,30 @@ struct RunnerSettingsView: View {
                 TextField("https://runner.example.com",text:$endpoint).textInputAutocapitalization(.never).autocorrectionDisabled()
                 SecureField("Yeni sunucu tokenı",text:$token).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("Bağlantıyı kaydet") {
-                    do { try RunnerConnection.save(endpoint:endpoint,token:token); token=""; connected=true; jobs=[]; status="Kaydedildi; bağlantıyı test et." }
+                    do { try RunnerConnection.save(endpoint:endpoint,token:token); token=""; monitor=false; refreshed=nil; connected=true; jobs=[]; status="Kaydedildi; bağlantıyı test et." }
                     catch { status=error.localizedDescription }
                 }.disabled(token.isEmpty || busy)
                 Button("Bağlantıyı test et ve görevleri yenile") { refresh() }.disabled(!connected || busy)
                 Button("Bağlantıyı kaldır",role:.destructive) {
-                    RunnerConnection.disconnect(); connected=false; jobs=[]; status="Bağlantı kaldırıldı. Sunucudaki işler silinmedi."
+                    RunnerConnection.disconnect(); connected=false; monitor=false; refreshed=nil; jobs=[]; status="Bağlantı kaldırıldı. Sunucudaki işler silinmedi."
                 }.disabled(!connected || busy)
                 Text(status).font(.footnote)
             }
             Section("Sunucu görevleri") {
+                if connected {
+                    Toggle("Ekran açıkken takip et",isOn:$monitor)
+                    if let refreshed {
+                        Text("\(jobs.filter { !$0.settled }.count) bekleyen · Son kontrol \(refreshed.formatted(date:.omitted,time:.standard))")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Text("Takip açıkken her 15 saniyede bir kayıtlı sunucudan durum alınır. Yeni görev başlatılmaz.").font(.caption).foregroundStyle(.secondary)
+                }
                 if jobs.isEmpty { Text("Görev yok veya henüz liste yüklenmedi.").foregroundStyle(.secondary) }
                 ForEach(jobs) { item in
                     Button { detail(item) } label: {
                         VStack(alignment:.leading) {
-                            Text(item.state).font(.headline)
+                            Label(item.label,systemImage:item.settled ? (item.state == "succeeded" ? "checkmark.circle" : "exclamationmark.circle") : "clock")
+                                .font(.headline)
                             Text(item.id).font(.caption.monospaced())
                             Text(Date(timeIntervalSince1970:item.created).formatted()).font(.caption).foregroundStyle(.secondary)
                         }
@@ -201,43 +225,109 @@ struct RunnerSettingsView: View {
             Section { Text("Bu özellik ayrı bir Python sunucusu gerektirir. Kod yalnız açık onayla gönderilir. iPad kapalıyken görev sunucu çalıştığı sürece devam eder. Dosyaların veya iCloud arşivin kendiliğinden sunucuya aktarılmaz.") }
         }
         .navigationTitle("Python sunucusu")
-        .sheet(item:$selected) { job in
-            NavigationStack {
-                Form {
-                    Section("Görev") {
-                        Text(job.id).font(.caption.monospaced()).textSelection(.enabled)
-                        Text(job.state + RunnerAPI.schedule(job))
-                        Text(job.output ?? "Henüz çıktı yok.").textSelection(.enabled)
+        .task(id:monitor && phase == .active && selected == nil) {
+            while monitor && phase == .active && selected == nil && !Task.isCancelled {
+                if !busy,let config = RunnerConnection.config {
+                    busy = true
+                    do {
+                        let response = try await RunnerAPI.jobs(config)
+                        if !Task.isCancelled { jobs = response; refreshed = Date(); status = "Görevler güncel." }
+                    } catch {
+                        if !Task.isCancelled { status = error.localizedDescription; monitor = false }
                     }
-                    Button("Durumu yenile") { detail(job) }.disabled(busy)
-                    if !job.settled { Button("İptal iste",role:.destructive) { modify(job,delete:false) }.disabled(busy) }
-                    if job.settled { Button("Sonucu kalıcı sil",role:.destructive) { modify(job,delete:true) }.disabled(busy) }
+                    busy = false
                 }
-                .navigationTitle("Python görevi")
-                .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Kapat") { selected=nil } } }
+                do { try await Task.sleep(for:.seconds(15)) } catch { return }
+            }
+        }
+        .sheet(item:$selected) { job in
+            RunnerJobScreen(job:job, follow:monitor) { update in
+                if let update {
+                    if let index = jobs.firstIndex(where:{ $0.id == update.id }) { jobs[index] = update }
+                } else { jobs.removeAll { $0.id == job.id } }
             }
         }
     }
     private func refresh() {
         guard let c=RunnerConnection.config else { return }
         busy=true
-        Task { defer { busy=false }; do { status=try await RunnerAPI.check(c); jobs=try await RunnerAPI.jobs(c) } catch { status=error.localizedDescription } }
+        Task { defer { busy=false }; do { status=try await RunnerAPI.check(c); jobs=try await RunnerAPI.jobs(c); refreshed = Date() } catch { status=error.localizedDescription } }
     }
     private func detail(_ job:RunnerJob) {
         guard let c=RunnerConnection.config else { return }
         busy=true
-        Task { defer { busy=false }; do { selected=try await RunnerAPI.job(c,id:job.id) } catch { status=error.localizedDescription } }
+        Task { defer { busy=false }; do {
+            let response = try await RunnerAPI.job(c,id:job.id)
+            guard response.id == job.id else { throw RunnerError("Görev kimliği eşleşmedi.") }
+            selected=response
+        } catch { status=error.localizedDescription } }
     }
-    private func modify(_ job:RunnerJob,delete:Bool) {
-        guard let c=RunnerConnection.config else { return }
-        busy=true
-        Task {
-            defer { busy=false }
-            do {
-                if delete { try await RunnerAPI.delete(c,id:job.id); selected=nil }
-                else { selected=try await RunnerAPI.job(c,id:job.id,cancel:true) }
-                jobs=try await RunnerAPI.jobs(c)
-            } catch { status=error.localizedDescription }
+}
+
+private struct RunnerJobScreen: View {
+    @State var job: RunnerJob
+    @State var follow: Bool
+    let changed: (RunnerJob?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var busy = false
+    @State private var failure = ""
+    @State private var deleting = false
+    @State private var stopping = false
+    @State private var server = RunnerConnection.endpointText
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Görev") {
+                    Text(job.id).font(.caption.monospaced()).textSelection(.enabled)
+                    Text(job.label + RunnerAPI.schedule(job))
+                    if let code = job.exit_code { LabeledContent("Çıkış kodu",value:String(code)) }
+                    Text("Son değişiklik · " + Date(timeIntervalSince1970:job.updated).formatted()).font(.caption)
+                    if !job.settled { Toggle("15 saniyede bir yenile",isOn:$follow) }
+                    if !failure.isEmpty { Text(failure).foregroundStyle(.orange) }
+                }
+                Section("Çıktı") {
+                    Text(job.output ?? "Henüz çıktı yok.").font(.callout.monospaced()).textSelection(.enabled)
+                    if let output = job.output,!output.isEmpty { ShareLink(item:output) }
+                }
+                Section {
+                    Button("Durumu yenile") { Task { await update() } }
+                    if job.settled { Button("Sonucu kalıcı sil",role:.destructive) { deleting = true } }
+                    else { Button("İptal iste",role:.destructive) { stopping = true } }
+                }.disabled(busy)
+            }
+            .navigationTitle("Python görevi")
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Kapat") { dismiss() } } }
+            .confirmationDialog("Sunucudaki bu sonuç kalıcı olarak silinsin mi?",isPresented:$deleting,titleVisibility:.visible) {
+                Button("Kalıcı sil",role:.destructive) { Task { await update(delete:true) } }
+            }
+            .confirmationDialog("Sunucu görevi durdurulsun mu?",isPresented:$stopping,titleVisibility:.visible) {
+                Button("İptal iste",role:.destructive) { Task { await update(cancel:true) } }
+            }
+            .task(id:follow && !job.settled && phase == .active) {
+                while follow && !job.settled && phase == .active && !Task.isCancelled {
+                    do { try await Task.sleep(for:.seconds(15)) } catch { return }
+                    if !deleting && !stopping { await update() }
+                }
+            }
         }
+    }
+    @MainActor private func update(cancel:Bool = false,delete:Bool = false) async {
+        guard !busy,!Task.isCancelled else { return }
+        guard let config = RunnerConnection.config, server == RunnerConnection.endpointText else {
+            failure = "Sunucu bağlantısı değişti. Görevleri yeniden aç."; follow = false; return
+        }
+        busy = true; defer { busy = false }
+        do {
+            if delete {
+                guard job.settled else { return }
+                try await RunnerAPI.delete(config,id:job.id)
+                changed(nil); dismiss(); return
+            }
+            let result = try await RunnerAPI.job(config,id:job.id,cancel:cancel)
+            guard job.id == result.id else { throw RunnerError("Sunucu farklı görev döndürdü.") }
+            job = result; failure = ""; changed(result)
+        } catch { if !Task.isCancelled { failure = error.localizedDescription; follow = false } }
     }
 }

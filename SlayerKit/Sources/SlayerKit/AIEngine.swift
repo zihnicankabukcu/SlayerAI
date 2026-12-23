@@ -205,6 +205,28 @@ public struct AIUsage: Codable, Equatable, Sendable {
     // MARK: Üretim
 
     /// Akışlı üretim. `utility` küçük işler (çıkarım, özet) için yardımcı modeli ve düşük eforu kullanır.
+    /// A separate text-only call. Never mutate the active provider, tools or chat history.
+    public func independentReply(provider target: AIProvider, model name: String,
+                                 system: String, prompt: String) async throws -> String {
+        guard !name.isEmpty, !prompt.isEmpty, prompt.utf8.count <= 96_000 else {
+            throw AIError.message("Karşılaştırma girdisi geçersiz veya çok büyük.")
+        }
+        let key = AIKeychain.load(target)
+        guard !key.isEmpty else { throw AIError.message("Bu sağlayıcının API anahtarı eksik.") }
+        let client = AIClient(provider: target,key: key)
+        let options = AIClient.Options(model:name,maxTokens:4000,effort:requestEffort(target,name))
+        try reserveRequest()
+        let result = try await client.stream(system:system,messages:[.user(prompt)],options:options,
+                                             onText:{ _ in },shouldStop:{ _ in false })
+        record(result.usage,provider:target,model:name)
+        try Task.checkCancellation()
+        let answer = AITextTools.clean(result.text).trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !answer.isEmpty, result.calls.isEmpty, !result.refused else {
+            throw AIError.message("Model kullanılabilir bir metin yanıtı döndürmedi.")
+        }
+        return answer
+    }
+
     public func stream(system: String, messages: [AIMessage], maxTokens: Int = 1200, utility: Bool = false,
                        onText: @escaping (String) -> Void = { _ in }, stopWhen: ((String) -> Bool)? = nil) async throws -> String {
         guard isReady else { throw AIError.message(readinessHint) }
