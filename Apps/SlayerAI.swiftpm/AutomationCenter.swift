@@ -1,11 +1,12 @@
 import Foundation
 import SwiftUI
+import UIKit
 import BackgroundTasks
 import UserNotifications
 import SlayerKit
 
 /// Scheduling and run ledger are deliberately device-local: two iCloud devices must not execute the same job.
-/// No model calls, network activity, HealthKit, file reads, or arbitrary unattended tools.
+/// No model calls, network activity, HealthKit, or arbitrary unattended tools.
 @MainActor final class AutomationCenter: ObservableObject {
     static let shared = AutomationCenter()
     nonisolated static let identifier = (Bundle.main.bundleIdentifier ?? "") + ".automation.refresh"
@@ -53,7 +54,7 @@ import SlayerKit
         guard usable else { return }
         let scheduler = BGTaskScheduler.shared
         scheduler.cancel(taskRequestWithIdentifier: Self.identifier)
-        guard let date = rules.filter({ $0.kind == .selfCheck && $0.active }).map(\.next).min() else {
+        guard let date = rules.filter({ $0.kind.isCheck && $0.active }).map(\.next).min() else {
             scheduling = "NO_PENDING_CHECK"; return
         }
         let request = BGAppRefreshTaskRequest(identifier: Self.identifier)
@@ -107,6 +108,27 @@ import SlayerKit
         scheduleRefresh()
         return "SCHEDULED · Denetim kaydedildi. ID: " + item.id.uuidString + " · " + scheduling
     }
+    private func read(_ rule: AutomationRule) -> AutomationReading {
+        switch rule.kind {
+        case .selfCheck:
+            let checks = SelfCheck.run()
+            let passed = !checks.isEmpty && checks.allSatisfy(\.passed)
+            return AutomationReading(status: passed ? "PASS" : "FAIL", report: SelfCheck.report(checks))
+        case .battery:
+            let device = UIDevice.current
+            let wasMonitoring = device.isBatteryMonitoringEnabled
+            if !wasMonitoring { device.isBatteryMonitoringEnabled = true }
+            defer { if !wasMonitoring { device.isBatteryMonitoringEnabled = false } }
+            let level = device.batteryLevel
+            return .evaluate(rule, value: (0...1).contains(level) ? Int((level * 100).rounded()) : nil)
+        case .monthlyRequests:
+            let usage = AssistantAI.engine.usage
+            return .evaluate(rule, value: usage.month == AIUsage.currentMonth ? usage.requests : 0)
+        case .thermal: return .evaluate(rule, value: ProcessInfo.processInfo.thermalState.rawValue)
+        case .reminder: return .evaluate(rule, value: nil)
+        }
+    }
+
     /// Foreground or a real OS background grant. Collapse missed intervals into a single actual run.
     func serviceDue() async {
         load()
@@ -116,14 +138,18 @@ import SlayerKit
         let due = rules.filter { AutomationClock.eligible($0, now: now) }
         for rule in due.prefix(10) {
             guard !Task.isCancelled else { break }
-            let checks = SelfCheck.run()
-            let passed = !checks.isEmpty && checks.allSatisfy(\.passed)
-            let run = AutomationRun(scheduled: rule.next, actual: Date(), status: passed ? "PASS" : "FAIL", report: SelfCheck.report(checks))
+            let reading = read(rule)
+            let run = AutomationRun(scheduled: rule.next, actual: Date(), status: reading.status, report: reading.report)
             guard mutate(rule.id, { AutomationClock.finalize(&$0, run: run) }) else { break }
-            if AutomationClock.shouldNotify(rule.notify, passed: passed) && !Task.isCancelled {
+            if AutomationClock.shouldNotify(rule.notify, passed: reading.passed) && !Task.isCancelled {
                 let content = UNMutableNotificationContent()
-                content.title = "SLAYER AI · Sistem denetimi"
-                content.body = passed ? "Yerel denetim geçti. Raporu uygulamada aç." : "Yerel denetimde hata bulundu. Raporu uygulamada aç."
+                content.title = "SLAYER AI · " + rule.kind.label
+                switch reading.status {
+                case "PASS": content.body = "Denetim geçti."
+                case "WARN": content.body = "Uyarı eşiğine ulaşıldı. Ayrıntılar uygulamada."
+                case "UNKNOWN": content.body = "Ölçüm alınamadı."
+                default: content.body = "Denetim hata bildirdi. Ayrıntılar uygulamada."
+                }
                 content.sound = .default
                 content.userInfo = ["slayerAutomation": true]
                 let settings = await notifications.notificationSettings()
@@ -162,12 +188,12 @@ import SlayerKit
         let scoped = rules.filter { $0.owner == owner }
         let formatter = ISO8601DateFormatter()
         return "Bu cihaz / bu sohbet. Hatırlatıcı teslimatı izlenmez; test sonuçları gerçek yerel çalıştırmadır.\n" + (scoped.isEmpty ? "Kayıt yok." : scoped.map { r in
-            "\(r.id) · \(r.title) · \(r.kind.label) · \(r.recurrence.label) · \(r.active ? "ACTIVE" : "INACTIVE") · İlk/sonraki: \(formatter.string(from:r.next)) · \(r.registration) · Son denetim: \(r.runs.last.map { $0.status + " / " + formatter.string(from:$0.actual) } ?? "NOT_RUN")"
+            "\(r.id) · \(r.title) · \(r.summary) · \(r.recurrence.label) · \(r.active ? "ACTIVE" : "INACTIVE") · İlk/sonraki: \(formatter.string(from:r.next)) · \(r.registration) · Son denetim: \(r.runs.last.map { $0.status + " / " + formatter.string(from:$0.actual) } ?? "NOT_RUN")"
         }.joined(separator:"\n"))
     }
     nonisolated static let definitions: [AITool] = [
         AITool(name:"automation_list", description:"Bu cihazda yalnız mevcut sohbetin otomasyonlarını ve son gerçek sonuçlarını listele.", schema:#"{"type":"object","properties":{}}"#),
-        AITool(name:"automation_create", description:"Kullanıcının açık istediği yerel hatırlatıcı veya sistem denetimi planı oluştur. start ISO8601 ve açık saat dilimi (Z veya +03:00). Tekrarlar sabit 24 saat/7 gün. reminder sistem bildirimi; selfCheck iOS izin verdiğinde çalışır. Onay gerekir; genel AI görevleri, ağ veya HealthKit çalıştırmaz.", schema:#"{"type":"object","properties":{"title":{"type":"string","maxLength":160},"kind":{"type":"string","enum":["reminder","selfCheck"]},"start":{"type":"string"},"repeat":{"type":"string","enum":["once","daily","weekly"]},"notify":{"type":"string","enum":["always","failure","never"]}},"required":["title","kind","start","repeat","notify"]}"#),
+        AITool(name:"automation_create", description:"Kullanıcının açık istediği yerel hatırlatıcı veya denetim planı oluştur. start ISO8601 ve açık saat dilimi (Z veya +03:00). reminder için always ve once/daily/weekly gerekir. Denetimler iOS izin verdiğinde çalışır. battery için threshold %1–100 (≤), monthlyRequests için yerel aylık tüm sağlayıcıların toplam API yanıt sayısı 1–1000000 (≥) zorunlu. thermal ciddi/kritik ısınma, selfCheck sistem testi. Diğer türlerde threshold ekleme. failure uyarı veya hatada bildirir. Onay gerekir; genel AI görevleri, ağ veya HealthKit çalıştırmaz.", schema:#"{"type":"object","properties":{"title":{"type":"string","maxLength":160},"kind":{"type":"string","enum":["reminder","selfCheck","thermal","battery","monthlyRequests"]},"threshold":{"type":"integer","minimum":1,"maximum":1000000},"start":{"type":"string"},"repeat":{"type":"string","enum":["once","hourly","sixHourly","daily","weekly"]},"notify":{"type":"string","enum":["always","failure","never"]}},"required":["title","kind","start","repeat","notify"]}"#),
         AITool(name:"automation_report", description:"Bu sohbetteki otomasyonun son gerçek yerel denetim raporunu UUID ile oku.", schema:#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#),
         AITool(name:"automation_cancel", description:"Bu sohbetteki otomasyonu UUID ile durdur; yalnız kullanıcı açıkça istediğinde. Geçmişi korur.", schema:#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#)
     ]
@@ -186,7 +212,7 @@ import SlayerKit
             guard let title = args["title"] as? String, let kind = AutomationKind(rawValue:args["kind"] as? String ?? ""),
                   let recurrence = AutomationRepeat(rawValue:args["repeat"] as? String ?? ""), let notify = AutomationNotify(rawValue:args["notify"] as? String ?? ""),
                   let first = AutomationClock.parse(args["start"] as? String ?? "") else { return "HATA: Geçerli başlık/tür/tarih (saat dilimli ISO8601)/tekrar/bildirim gerekli." }
-            return await create(AutomationRule(owner:owner,title:title,kind:kind,recurrence:recurrence,notify:notify,next:first))
+            return await create(AutomationRule(owner:owner,title:title,kind:kind,recurrence:recurrence,notify:notify,next:first,threshold:args["threshold"] as? Int))
         default: return "HATA: Bilinmeyen otomasyon aracı."
         }
     }

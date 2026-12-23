@@ -482,8 +482,8 @@ struct SettingsSheet: View {
                     if WorkspaceStore.shared.cloud {
                         Button { library.refreshWorkspace() } label: { Label("iCloud verilerini yeniden oku", systemImage: "arrow.clockwise") }
                             .disabled(library.isBusy)
-                        NavigationLink { MemoryOverview() } label: { Label("Kalıcı hafıza", systemImage: "brain") }
                     }
+                    NavigationLink { MemoryOverview() } label: { Label("Kalıcı hafıza", systemImage: "brain") }
                     if !workspaceStatus.isEmpty { Text(workspaceStatus).foregroundStyle(pendingWorkspace ? Color.green : Color.orange) }
                 } header: {
                     Text("iCloud · Çalışma alanı")
@@ -720,6 +720,13 @@ struct MemoryOverview: View {
                     }
                 }
             }
+            if !notes.isEmpty && query.isEmpty {
+                Section {
+                    MemoryRemovalButton(target: .all, title: "Tüm kalıcı hafızayı sil", onFinish: reload)
+                } footer: {
+                    Text("Genel kayıtları ve tüm projelerin hafıza geçmişini kapsar. Tek bir kaydı silmek için kaydı aç.")
+                }
+            }
         }
         .navigationTitle("Kalıcı hafıza")
         .searchable(text: $query, prompt: "Hafızada ara")
@@ -735,6 +742,7 @@ struct MemoryOverview: View {
 private struct MemoryRecordHistory: View {
     let key: String
     let projectID: UUID?
+    @Environment(\.dismiss) private var dismiss
     @State private var revisions: [MemoryStore.Note] = []
     @State private var related: [MemoryStore.Note] = []
     @State private var draft = ""
@@ -767,6 +775,14 @@ private struct MemoryRecordHistory: View {
                         }
                     }
                     if !result.isEmpty { Text(result).font(.caption).textSelection(.enabled) }
+                }
+            }
+            if !editing && !revisions.isEmpty {
+                Section {
+                    MemoryRemovalButton(target: .record(key, projectID), title: "Kaydı ve geçmişini sil") {
+                        reload()
+                        if revisions.isEmpty { dismiss() }
+                    }
                 }
             }
             ForEach(revisions, id: \.id) { note in
@@ -803,5 +819,50 @@ private struct MemoryRecordHistory: View {
     private func reload() {
         revisions = MemoryStore.history(key: key, projectID: projectID)
         related = MemoryStore.related(key: key, projectID: projectID)
+    }
+}
+
+private struct MemoryRemovalButton: View {
+    let target: MemoryDeletion.Target
+    let title: String
+    let onFinish: () -> Void
+    @State private var pending: MemoryDeletion?
+    @State private var busy = false
+    @State private var problem: String?
+
+    var body: some View {
+        Button(role: .destructive) {
+            busy = true
+            Task { @MainActor in
+                defer { busy = false }
+                do {
+                    let selection = target
+                    pending = try await Task.detached { try MemoryDeletion.prepare(selection) }.value
+                } catch { problem = error.localizedDescription }
+            }
+        } label: {
+            HStack {
+                Label(title, systemImage: "trash")
+                if busy { Spacer(); ProgressView() }
+            }
+        }
+        .disabled(busy || !MemoryStore.enabled)
+        .alert(title + "?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+               presenting: pending) { plan in
+            Button("Kalıcı olarak sil", role: .destructive) {
+                busy = true
+                Task { @MainActor in
+                    defer { busy = false }
+                    do {
+                        try await Task.detached { try plan.commit() }.value
+                        onFinish()
+                    } catch { problem = error.localizedDescription }
+                }
+            }
+            Button("Vazgeç", role: .cancel) {}
+        } message: { plan in Text(plan.message) }
+        .alert("Silme tamamlanamadı", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("Tamam") { onFinish() }
+        } message: { Text(problem ?? "") }
     }
 }

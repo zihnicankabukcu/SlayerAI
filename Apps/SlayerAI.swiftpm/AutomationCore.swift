@@ -1,13 +1,76 @@
 import Foundation
 
 enum AutomationKind: String, Codable, CaseIterable {
-    case reminder, selfCheck
-    var label: String { self == .reminder ? "Hatırlatıcı" : "Sistem denetimi" }
+    case reminder, selfCheck, battery, thermal, monthlyRequests
+    var isCheck: Bool { self != .reminder }
+    var label: String {
+        switch self {
+        case .reminder: return "Hatırlatıcı"
+        case .selfCheck: return "Sistem denetimi"
+        case .battery: return "Düşük pil"
+        case .thermal: return "Cihaz sıcaklığı"
+        case .monthlyRequests: return "Aylık API kullanımı"
+        }
+    }
+    var allowedRepeats: [AutomationRepeat] {
+        isCheck ? AutomationRepeat.allCases : [.once, .daily, .weekly]
+    }
+    var hint: String {
+        switch self {
+        case .reminder: return "Hatırlatıcı metni kilit ekranında görünebilir."
+        case .selfCheck: return "Uygulamanın yerel testlerini çalıştırır."
+        case .battery: return "Pil seçtiğin yüzdeye veya altına indiğinde uyarır."
+        case .thermal: return "iOS ciddi veya kritik ısınma bildirirse uyarır. Derece ölçmez."
+        case .monthlyRequests: return "Bu cihazda tüm sağlayıcılar için ay başından veya son sıfırlamadan beri sayılan API yanıtlarını izler. Eşiğe ulaşınca uyarır. Kullanımı durdurmaz ve sağlayıcı kotasını ölçmez."
+        }
+    }
+}
+
+struct AutomationReading {
+    let status: String
+    let report: String
+    var passed: Bool { status == "PASS" }
+    static func evaluate(_ rule: AutomationRule, value: Int?) -> AutomationReading {
+        let unknown = AutomationReading(status: "UNKNOWN", report: "\(rule.kind.label) ölçümü alınamadı.")
+        guard let value, value >= 0 else { return unknown }
+        func sample(_ warning: Bool, _ text: String) -> AutomationReading {
+            AutomationReading(status: warning ? "WARN" : "PASS", report: text)
+        }
+        switch rule.kind {
+        case .battery:
+            guard let threshold = rule.threshold, value <= 100 else { return unknown }
+            return sample(value <= threshold, "Pil %\(value) · Uyarı eşiği ≤ %\(threshold)")
+        case .monthlyRequests:
+            guard let threshold = rule.threshold else { return unknown }
+            return sample(value >= threshold, "Yerel sayaç \(value) API yanıtı · Uyarı eşiği ≥ \(threshold)")
+        case .thermal:
+            let states = ["Normal", "Hafif", "Ciddi", "Kritik"]
+            guard states.indices.contains(value) else { return unknown }
+            return sample(value >= 2, "iOS ısınma düzeyi · " + states[value])
+        default: return unknown
+        }
+    }
 }
 enum AutomationRepeat: String, Codable, CaseIterable {
-    case once, daily, weekly
-    var label: String { self == .once ? "Bir kez" : self == .daily ? "Her 24 saat" : "Her 7 gün" }
-    var interval: TimeInterval? { self == .once ? nil : self == .daily ? 86400 : 604800 }
+    case once, hourly, sixHourly, daily, weekly
+    var label: String {
+        switch self {
+        case .once: return "Bir kez"
+        case .hourly: return "Her saat"
+        case .sixHourly: return "Her 6 saat"
+        case .daily: return "Her 24 saat"
+        case .weekly: return "Her 7 gün"
+        }
+    }
+    var interval: TimeInterval? {
+        switch self {
+        case .once: return nil
+        case .hourly: return 3600
+        case .sixHourly: return 21600
+        case .daily: return 86400
+        case .weekly: return 604800
+        }
+    }
 }
 enum AutomationNotify: String, Codable, CaseIterable {
     case always, failure, never
@@ -25,6 +88,14 @@ struct AutomationRule: Codable, Identifiable, Equatable {
     var registration = "NOT_REQUESTED"
     var runs: [AutomationRun] = []
     var created = Date()
+    var threshold: Int? = nil
+    var summary: String {
+        if let threshold {
+            if kind == .battery { return "Pil ≤ %\(threshold)" }
+            if kind == .monthlyRequests { return "Aylık API yanıtı ≥ \(threshold)" }
+        }
+        return kind.label
+    }
 }
 struct AutomationRun: Codable, Identifiable, Equatable {
     var id = UUID()
@@ -48,6 +119,15 @@ enum AutomationClock {
     }
     static func validate(_ rule: AutomationRule, now: Date) -> String? {
         guard !rule.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, rule.title.count <= 160 else { return "Başlık 1–160 karakter olmalı." }
+        guard rule.kind.allowedRepeats.contains(rule.recurrence) else { return "Bu tekrar türü hatırlatıcıda kullanılamaz." }
+        switch rule.kind {
+        case .battery:
+            guard (1...100).contains(rule.threshold ?? 0) else { return "Pil eşiği 1–100 arasında olmalı." }
+        case .monthlyRequests:
+            guard (1...1_000_000).contains(rule.threshold ?? 0) else { return "Yanıt eşiği 1–1.000.000 arasında olmalı." }
+        default:
+            guard rule.threshold == nil else { return "Bu denetim eşik kullanmaz." }
+        }
         let delay = rule.next.timeIntervalSince(now)
         guard delay >= 10, delay <= 366 * 86400 else { return "İlk tarih 10 saniye–366 gün ileride olmalı." }
         if rule.kind == .reminder {
@@ -57,7 +137,7 @@ enum AutomationClock {
         return nil
     }
     static func eligible(_ rule: AutomationRule, now: Date) -> Bool {
-        rule.active && rule.kind == .selfCheck && rule.next <= now
+        rule.active && rule.kind.isCheck && rule.next <= now
     }
     static func finalize(_ rule: inout AutomationRule, run: AutomationRun) {
         rule.runs.append(run)

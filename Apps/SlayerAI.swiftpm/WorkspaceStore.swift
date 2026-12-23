@@ -368,7 +368,7 @@ enum MemoryStore {
         var result = ""
         var next = start
         for note in matches.dropFirst(start).prefix(20) {
-            let row = snap.conflicts.contains(note.scopeKey) ? "ÇELİŞKİ: \(note.key) — memory_history ile olası değerleri incele.\n" : line(note)
+            let row = snap.conflicts.contains(note.scopeKey) ? "ÇELİŞKİ: \(note.projectID == nil ? "global" : "project") | \(note.key) — memory_history ile olası değerleri incele.\n" : line(note)
             if result.count + row.count > budget { break }
             result += row
             next += 1

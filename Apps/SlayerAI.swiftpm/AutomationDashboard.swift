@@ -21,6 +21,31 @@ struct AutomationDashboard: View {
     @State private var first = Date().addingTimeInterval(3600)
     @State private var feedback = ""
     @State private var removing: UUID?
+    @State private var battery = 20
+    @State private var requests = "100"
+    private var threshold: Int? {
+        if kind == .battery { return battery }
+        if kind == .monthlyRequests { return Int(requests) }
+        return nil
+    }
+    private var schedulerMessage: String {
+        switch center.scheduling {
+        case "NOT_REQUESTED": return "Henüz planlama isteği yok."
+        case "NO_PENDING_CHECK": return "Bekleyen denetim yok."
+        default: return center.scheduling.hasPrefix("REQUESTED") ? "Denetim iOS’a iletildi." : "Planlanamadı. " + center.scheduling
+        }
+    }
+    @ViewBuilder private var checkSettings: some View {
+        if kind == .battery {
+            Stepper("Pil eşiği %\(battery)", value: $battery, in: 1...100)
+        } else if kind == .monthlyRequests {
+            HStack {
+                Text("Yanıt eşiği")
+                TextField("1–1.000.000", text: $requests).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+            }
+        }
+        Text(kind.hint).font(.footnote).foregroundStyle(.secondary)
+    }
     var body: some View {
         List {
             Section("Yeni otomasyon") {
@@ -28,24 +53,28 @@ struct AutomationDashboard: View {
                 Picker("Tür", selection: $kind) {
                     ForEach(AutomationKind.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
+                .onChange(of: kind) { next in
+                    if !next.allowedRepeats.contains(recurrence) { recurrence = .daily }
+                }
+                checkSettings
                 DatePicker("İlk zaman", selection: $first, in: Date()...)
                 Picker("Tekrar", selection: $recurrence) {
-                    ForEach(AutomationRepeat.allCases, id: \.self) { Text($0.label).tag($0) }
+                    ForEach(kind.allowedRepeats, id: \.self) { Text($0.label).tag($0) }
                 }
-                if kind == .selfCheck {
+                if kind.isCheck {
                     Picker("Bildirim koşulu", selection: $notify) {
-                        ForEach(AutomationNotify.allCases, id: \.self) { Text($0.label).tag($0) }
+                        ForEach(AutomationNotify.allCases, id: \.self) { Text($0 == .failure && kind != .selfCheck ? "Uyarı veya hata" : $0.label).tag($0) }
                     }
                 }
                 Button("Otomasyonu oluştur") {
-                    let rule = AutomationRule(title:title,kind:kind,recurrence:recurrence,notify:kind == .reminder ? .always : notify,next:first)
+                    let rule = AutomationRule(title:title,kind:kind,recurrence:recurrence,notify:kind == .reminder ? .always : notify,next:first,threshold:threshold)
                     Task { feedback = await center.create(rule) }
                 }.disabled(center.busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                Text("Hatırlatıcı metni kilit ekranında görünebilir. Tekrarlar UTC'ye bağlı sabit 24 saat/7 gündür; yaz saati veya seyahatle yerel görünüş değişebilir.").font(.footnote).foregroundStyle(.secondary)
+                Text("Tekrar aralıkları sabittir. Saat dilimi değişirse yerel saat kayabilir.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Durum") {
-                Text(center.scheduling).font(.caption)
-                Text("Denetimler iOS zaman tanıdığında veya uygulama açıkken çalışır; kesin arka plan saati garantisi yok. Cihaz yerelinde saklanır, iCloud ile diğer cihazlarda otomatik kopyalanmaz. Hatırlatıcı teslimatı doğrulanmaz.").font(.footnote).foregroundStyle(.secondary)
+                Text(schedulerMessage).font(.caption)
+                Text("Denetimler koşulu yalnız çalıştıkları anda ölçer. iOS arka planda geciktirebilir. Koşul sürerse her ölçümde yeniden uyarı gelebilir. Planlar bu cihazda saklanır.").font(.footnote).foregroundStyle(.secondary)
                 Button("Vadesi gelen denetimleri çalıştır") { Task { await center.serviceDue() } }.disabled(center.busy)
                 if !feedback.isEmpty { Text(feedback).font(.footnote).textSelection(.enabled) }
                 if !center.error.isEmpty { Text(center.error).foregroundStyle(.orange).font(.footnote) }
@@ -54,7 +83,7 @@ struct AutomationDashboard: View {
             ForEach(center.rules) { rule in
                 Section {
                     Text(rule.title).font(.headline)
-                    Text("\(rule.kind.label) · \(rule.recurrence.label) · \(rule.active ? "Etkin kayıt" : "Etkin değil")").font(.caption)
+                    Text("\(rule.summary) · \(rule.recurrence.label) · \(rule.active ? "Etkin kayıt" : "Etkin değil")").font(.caption)
                     Text(rule.kind == .reminder ? "İlk bildirim zamanı" : "Planlanan zaman").font(.caption)
                     Text(rule.next, style: .date) + Text(" · ") + Text(rule.next, style: .time)
                     if rule.kind == .reminder { Text(rule.registration + " · Teslimat izlenmez.").font(.caption) }

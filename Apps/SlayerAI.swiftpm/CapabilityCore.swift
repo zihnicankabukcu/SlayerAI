@@ -23,7 +23,7 @@ enum CapabilityCore {
             ("Web ve akademik kaynak", ["web_search","read_url","research_papers"]),
             ("Bilim, istatistik ve gerçek RNG", ["scientific_calculate","calculate_integer","analyze_numbers","random_integer","analyze_table"]),
             ("Belgeler, grafikler ve metin", ["create_artifact","revise_artifact","create_chart","text_inspect"]),
-            ("Uzun sohbet ve bellek", ["chat_search_current","chat_read_message","search_chats","search_all_chats","memory_search","memory_write","memory_related","memory_conflicts"]),
+            ("Uzun sohbet ve bellek", ["chat_search_current","chat_read_message","search_chats","search_all_chats","memory_search","memory_history","memory_write","memory_delete","memory_related","memory_conflicts"]),
             ("OpenAI görsel üretim ve düzenleme", ["create_image"]),
             ("Medya", ["media_search","media_read"]),
             ("Ajan ve planlama", ["expert_consult","task_plan_start","task_plan_update","capability_report","task_plan_read","audit_current_run","self_check"]),

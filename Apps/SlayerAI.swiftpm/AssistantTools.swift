@@ -65,6 +65,8 @@ enum AssistantTools {
             tools.append(AITool(name: "memory_history", description: "Görünür bir hafıza anahtarının önceki sürümlerini kaynak ve tarihleriyle oku. Önce memory_search ile key bul. Projeler arası erişim yok. Eski sürüm güncel bilgi değildir.", schema: #"{"type":"object","properties":{"key":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["key"]}"#))
             tools.append(AITool(name: "memory_related", description: "Bir görünür kayıtla benzer konulu diğer kayıtları getirir. Benzerlik kesin olgu veya bağlantı değildir.", schema: #"{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}"#))
             tools.append(AITool(name: "memory_conflicts", description: "Aynı anahtardaki çözümlenmemiş eşzamanlı sürümleri listeler. Başka proje veya gizli kayıt yok.", schema: emptySchema))
+            tools.append(AITool(name: "memory_delete", description: "Yalnızca kullanıcı açıkça unut veya sil dediğinde, memory_search ile bulduğun tek kaydın tüm sürümlerini silmek için onay iste. Tam key ve arama sonucundaki global veya project kapsamını kullan. Toplu silme yok. Onay reddedilirse tekrar deneme.",
+                                schema: #"{"type":"object","properties":{"key":{"type":"string"},"scope":{"type":"string","enum":["global","project"]}},"required":["key","scope"],"additionalProperties":false}"#))
             tools.append(AITool(name: "memory_write", description: "Kalıcı, doğrulanmış kullanıcı bilgisi, tercih, kendi çalışma belleğin (assistant: gerçek çalışma deneyiminden öğrenilen yöntem ve düzeltmeler), proje, ortak geçmiş veya öğrenilmiş bilgiyi kategoriye göre kaydet. Kendi belleğine yazmak için ayrıca izin isteme. Aynı key güncellenir, eski sürüm korunur. Bilgi kaynağını içerikte belirt. Sırları kaydetme; hassas bilgileri açık istek olmadan kaydetme.",
                                 schema: #"{"type":"object","properties":{"key":{"type":"string"},"content":{"type":"string"},"category":{"type":"string","enum":["profile","preference","assistant","project","history","knowledge","general"]}},"required":["key","content","category"]}"#))
         }
@@ -159,6 +161,7 @@ enum AssistantTools {
         case "search_chats", "search_all_chats": return ("Sohbet arama", "text.magnifyingglass")
         case "memory_status": return ("Hafıza bağlantısı", "brain")
         case "memory_search": return ("Hafıza arama", "brain")
+        case "memory_delete": return ("Hafıza kaydını sil", "trash")
         case "memory_write": return ("Hafıza güncelleme", "brain")
         case "media_search", "media_read": return ("Medya arşivi", "photo.on.rectangle.angled")
         case "current_datetime": return ("Tarih ve saat", "clock")
@@ -311,7 +314,7 @@ enum AssistantTools {
             let details = ["title", "start", "end", "due"].compactMap { key in a[key].map { key + ": " + String(describing: $0) } }.joined(separator: "\n")
             return ApprovalRequest(title: n.hasSuffix("_create") ? "Apple uygulamasına yeni kayıt eklensin mi?" : "Apple uygulamasındaki kayıtlar okunsun mu?", detail: details + "\nVarsayılan takvim/liste kullanılır. Okunan başlıklar ve zamanlar seçili model sağlayıcısına gönderilebilir; onay yalnız bu çağrı için.", chat: chat, icon: "calendar", alwaysKey: nil, alwaysLabel: "")
         case "automation_create", "automation_cancel":
-            let details = ["title", "kind", "start", "repeat", "notify", "id"].compactMap { k in a[k].map { k + ": " + String(describing: $0) } }.joined(separator: "\n")
+            let details = ["title", "kind", "threshold", "start", "repeat", "notify", "id"].compactMap { k in a[k].map { k + ": " + String(describing: $0) } }.joined(separator: "\n")
             return ApprovalRequest(title: call.name == "automation_create" ? "Bu cihazda otomasyon planlansın mı?" : "Otomasyon durdurulsun mu?", detail: details + "\nHatırlatıcı metni kilit ekranında görünebilir. Denetim için kesin arka plan zamanı garanti değil.", chat: chat, icon:"clock", alwaysKey:nil, alwaysLabel:"")
         case let n where n.hasPrefix("github_"):
             let write = GitHubTools.writes.contains(n)
