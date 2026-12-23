@@ -26,7 +26,7 @@ jobs:
           app=Apps/SlayerAI.swiftpm
           swiftc -parse-as-library -swift-version 5 "$app/WorkspacePathGuard.swift" "$app/MediaDeletion.swift" Tests/MediaDeletionFixtures.swift -o "$RUNNER_TEMP/media"
           "$RUNNER_TEMP/media"
-          swiftc -parse-as-library -swift-version 5 "$app"/{WorkspacePathGuard,WorkspaceStore,MemoryGraphCore,RelevanceSearch,MemoryDeletion}.swift Tests/MemoryDeletionFixtures.swift -o "$RUNNER_TEMP/delete-memory"
+          swiftc -parse-as-library -swift-version 5 "$app"/{WorkspacePathGuard,WorkspaceStore,MemoryGraphCore,ContextCore,RelevanceSearch,MemoryDeletion}.swift Tests/MemoryDeletionFixtures.swift -o "$RUNNER_TEMP/delete-memory"
           "$RUNNER_TEMP/delete-memory"
       - name: Check automation thresholds and provider switching
         run: |
