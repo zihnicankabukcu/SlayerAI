@@ -42,12 +42,13 @@ private final class VoiceInput: ObservableObject {
         hint = ""
     }
 
-    func start(_ language: String) {
+    func start(_ language: String, longForm: Bool = false, segment: Int = 1) {
         guard !active else { return }
         let id = UUID()
         token = id
         active = true
         hint = "İzinler kontrol ediliyor…"
+        let before = draft
         let prefix = draft.isEmpty ? "" : draft + " "
         Task { [weak self] in
             let mic = await AVAudioApplication.requestRecordPermission()
@@ -90,6 +91,10 @@ private final class VoiceInput: ObservableObject {
                     Task { @MainActor [weak self] in
                         guard let self, self.token == id else { return }
                         if let line, !line.isEmpty { self.draft = prefix + line }
+                        if final && !failed && longForm && self.draft != before {
+                            self.advance(language, segment:segment)
+                            return
+                        }
                         if final || failed { self.stop() }
                         if final && !failed, let line, !line.isEmpty { self.utterance = UUID() }
                         if failed && !final { self.hint = "Tanıma durdu. Metni kontrol et." }
@@ -97,17 +102,26 @@ private final class VoiceInput: ObservableObject {
                 }
                 audio.prepare()
                 try audio.start()
-                hint = "Dinliyorum · En fazla 55 sn"
+                hint = longForm ? "Uzun dikte · Bölüm \(segment)/10 · Otomatik gönderilmez" : "Dinliyorum · En fazla 55 sn"
                 timeout = Task { [weak self] in
                     try? await Task.sleep(nanoseconds: 55_000_000_000)
                     guard let self, self.token == id else { return }
-                    self.stop()
+                    if longForm && self.draft != before { self.advance(language,segment:segment) }
+                    else { self.stop(); self.hint = "Dinleme sona erdi. Taslağı kontrol et." }
                 }
             } catch {
                 stop()
                 hint = error.localizedDescription
             }
         }
+    }
+    private func advance(_ language: String, segment: Int) {
+        stop()
+        guard segment < 10, UIApplication.shared.applicationState == .active else {
+            hint = "Dikte tamamlandı. Metni kontrol et."
+            return
+        }
+        start(language,longForm:true,segment:segment+1)
     }
 }
 
@@ -121,13 +135,31 @@ struct VoiceControls: View {
     @ObservedObject private var speaker = Speaker.shared
     @AppStorage("voice.locale") private var language = "tr-TR"
     @AppStorage("voice.readReply") private var readReply = false
+    @AppStorage("voice.gap") private var gap = 2
+    @AppStorage("voice.rate") private var rate = 1.0
+    @State private var longForm = false
     @State private var waiting: UUID?
     @State private var spoken: UUID?
     @State private var handsFree = false
     @State private var pause: Task<Void, Never>?
+    @State private var pendingSend = false
+
+    private func cancelSend() {
+        pause?.cancel()
+        pause = nil
+        pendingSend = false
+    }
+
+    private var editableDraft: Binding<String> {
+        Binding(get: { input.draft }, set: { newValue in
+            cancelSend()
+            if handsFree { handsFree = false }
+            input.draft = newValue
+        })
+    }
 
     private func finishTurn() {
-        pause?.cancel()
+        cancelSend()
         guard phase == .active, !runner.busy, runner.unsavedReply == nil,
               !input.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         input.stop()
@@ -140,7 +172,7 @@ struct VoiceControls: View {
 
     private func stopLoop() {
         handsFree = false
-        pause?.cancel()
+        cancelSend()
         input.stop()
         waiting = nil
         silence()
@@ -157,8 +189,23 @@ struct VoiceControls: View {
             ForEach(languages, id: \.self) { code in
                 Text(Locale(identifier: "tr").localizedString(forLanguageCode: String(code.prefix(2))) ?? code).tag(code)
             }
-        }.disabled(input.active)
-        Toggle("Yanıtı oku", isOn: $readReply).fixedSize()
+        }.disabled(input.active).lineLimit(1)
+        Spacer(minLength: 4)
+        Button { readReply.toggle() } label: {
+            Image(systemName: readReply ? "speaker.wave.2.fill" : "speaker.slash")
+                .frame(width:44,height:44)
+        }.accessibilityLabel(readReply ? "Yanıtı okumayı kapat" : "Yanıtı okumayı aç")
+        Menu {
+            Toggle("Uzun dikte · 10 bölüme kadar",isOn:$longForm)
+                .disabled(handsFree || input.active || runner.busy)
+            Picker("Göndermeden önce sessizlik",selection:$gap) {
+                ForEach([1,2,3,5,8],id:\.self) { Text("\($0) sn").tag($0) }
+            }.disabled(input.active)
+            Picker("Okuma hızı",selection:$rate) {
+                ForEach([0.75,1.0,1.15,1.3,1.5],id:\.self) { v in Text(String(format:"%.3g×",v)).tag(v) }
+            }
+        } label: { Image(systemName:"slider.horizontal.3").frame(minWidth:44,minHeight:44) }
+        .accessibilityLabel("Ses ve dikte ayarları")
         Button {
             stopLoop()
             close(input.draft)
@@ -169,26 +216,33 @@ struct VoiceControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 14) { voiceOptions }.fixedSize()
-                VStack(alignment: .leading) { voiceOptions }
-            }
-            Toggle("Eller serbest · 2 sn sessizlikte otomatik gönder", isOn: $handsFree)
+            HStack(spacing: 8) { voiceOptions }
+            if longForm {
+                Label("Uzun dikte · Bölüm geçişlerinde kısa kesinti olabilir. Göndermeden önce kontrol et.",systemImage:"waveform")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+            Toggle("Eller serbest · \(gap) sn sessizlikte otomatik gönder", isOn: $handsFree)
                 .font(.footnote)
                 .disabled(!handsFree && (input.active || !input.draft.isEmpty || runner.busy))
                 .onChange(of: handsFree) { _, enabled in
                     if enabled { silence(); readReply = true; input.start(language) }
                     else { stopLoop() }
                 }
+            }
             Text(input.hint.isEmpty ? "Ses cihazda yazıya çevrilir. Yalnız gönderdiğin metin sohbete eklenir." : input.hint)
                 .font(.caption).foregroundStyle(input.active ? Color.orange : Color.secondary)
-            TextField("Konuş veya yaz…", text: $input.draft, axis: .vertical)
+            if pendingSend {
+                Button { cancelSend(); handsFree = false } label: {
+                    Label("Otomatik gönderimi iptal et",systemImage:"xmark.circle")
+                }.font(.footnote).foregroundStyle(.orange)
+            }
+            TextField("Konuş veya yaz…", text: editableDraft, axis: .vertical)
                 .lineLimit(1...4).disabled(input.active)
                 .padding(10).background(AssistantTheme.field, in: RoundedRectangle(cornerRadius: 14))
             HStack {
                 Button {
-                    if input.active { pause?.cancel(); handsFree = false; input.stop() }
-                    else { pause?.cancel(); spoken = nil; silence(); input.start(language) }
+                    if input.active { cancelSend(); handsFree = false; input.stop() }
+                    else { cancelSend(); spoken = nil; silence(); input.start(language,longForm:longForm) }
                 } label: {
                     Label(input.active ? "Bitir" : (speaker.speaking != nil ? "Sözünü kes" : "Konuş"), systemImage: input.active ? "stop.fill" : "mic.fill")
                 }.disabled(runner.busy).tint(input.active ? Color.red : AssistantTheme.accent)
@@ -207,22 +261,33 @@ struct VoiceControls: View {
                 }
             }.buttonStyle(.bordered).controlSize(.large)
         }
+        .onChange(of: input.active) { _, listening in
+            if !listening && !input.hint.isEmpty { cancelSend() }
+        }
+        .onChange(of: gap) { _,_ in cancelSend() }
         .onChange(of: input.utterance) { _, _ in
             guard handsFree, !input.active else { return }
-            pause?.cancel()
+            cancelSend()
             let transcript = input.draft
+            pendingSend = true
             pause = Task { @MainActor in
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled, handsFree, !input.active, input.draft == transcript else { return }
+                try? await Task.sleep(for: .seconds(max(1,min(8,gap))))
+                guard !Task.isCancelled else { return }
+                pendingSend = false
+                guard handsFree, !input.active, input.draft == transcript else { return }
                 finishTurn()
             }
         }
         .onChange(of: input.draft) { _, line in
-            pause?.cancel()
-            guard handsFree, input.active, !line.isEmpty else { return }
+            guard input.active else { return }
+            cancelSend()
+            guard handsFree, !line.isEmpty else { return }
+            pendingSend = true
             pause = Task { @MainActor in
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled, handsFree, input.active, line == input.draft else { return }
+                try? await Task.sleep(for: .seconds(max(1,min(8,gap))))
+                guard !Task.isCancelled else { return }
+                pendingSend = false
+                guard handsFree, input.active, line == input.draft else { return }
                 finishTurn()
             }
         }
@@ -233,7 +298,7 @@ struct VoiceControls: View {
             input.start(language)
         }
         .onChange(of: runner.busy) { _, busy in
-            if busy { pause?.cancel(); input.stop(); return }
+            if busy { cancelSend(); input.stop(); return }
             defer { waiting = nil }
             guard !input.active, readReply, phase == .active, let waiting, let reply = messages.last,
                   reply.role == "AI", messages.dropLast().last?.id == waiting,
@@ -252,10 +317,10 @@ struct VoiceControls: View {
             stopLoop()
         }
         .onChange(of: phase) { _, next in
-            if next != .active && handsFree { stopLoop() } else if next == .background { stopLoop() }
+            if next != .active && (handsFree || longForm || next == .background) { stopLoop() }
         }
         .onDisappear {
-            pause?.cancel()
+            cancelSend()
             input.stop()
             if !input.draft.isEmpty && runner.draftText.isEmpty {
                 runner.draftText = input.draft

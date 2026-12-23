@@ -1,7 +1,7 @@
 import Foundation
 
 enum AutomationKind: String, Codable, CaseIterable {
-    case reminder, selfCheck, battery, thermal, monthlyRequests
+    case reminder, selfCheck, battery, thermal, monthlyRequests, dailyRequests, monthlyTokens, lowPower
     var isCheck: Bool { self != .reminder }
     var label: String {
         switch self {
@@ -9,7 +9,19 @@ enum AutomationKind: String, Codable, CaseIterable {
         case .selfCheck: return "Sistem denetimi"
         case .battery: return "Düşük pil"
         case .thermal: return "Cihaz sıcaklığı"
+        case .dailyRequests: return "Günlük API yanıtları"
+        case .monthlyTokens: return "Aylık token kullanımı"
+        case .lowPower: return "Düşük güç modu"
         case .monthlyRequests: return "Aylık API kullanımı"
+        }
+    }
+    func validThreshold(_ value: Int) -> Bool {
+        switch self {
+        case .dailyRequests: return (1...10_000).contains(value)
+        case .monthlyTokens: return (1...1_000_000_000).contains(value)
+        case .monthlyRequests: return (1...1_000_000).contains(value)
+        case .battery: return (1...100).contains(value)
+        default: return false
         }
     }
     var allowedRepeats: [AutomationRepeat] {
@@ -21,6 +33,9 @@ enum AutomationKind: String, Codable, CaseIterable {
         case .selfCheck: return "Uygulamanın yerel testlerini çalıştırır."
         case .battery: return "Pil seçtiğin yüzdeye veya altına indiğinde uyarır."
         case .thermal: return "iOS ciddi veya kritik ısınma bildirirse uyarır. Derece ölçmez."
+        case .dailyRequests: return "Yerel gece yarısından beri cihazda kaydedilen model yanıtlarını sayar. Yardımcı adımlar dahil, son 10.000 kayıtla sınırlı."
+        case .monthlyTokens: return "Cihazdaki aylık giriş ve çıkış token toplamını izler. Eksik raporlar ve sıfırlamalar sayacı etkileyebilir. Ücret veya kota değildir."
+        case .lowPower: return "Ölçüm anında iOS düşük güç modu açıksa uyarır."
         case .monthlyRequests: return "Bu cihazda tüm sağlayıcılar için ay başından veya son sıfırlamadan beri sayılan API yanıtlarını izler. Eşiğe ulaşınca uyarır. Kullanımı durdurmaz ve sağlayıcı kotasını ölçmez."
         }
     }
@@ -40,6 +55,12 @@ struct AutomationReading {
         case .battery:
             guard let threshold = rule.threshold, value <= 100 else { return unknown }
             return sample(value <= threshold, "Pil %\(value) · Uyarı eşiği ≤ %\(threshold)")
+        case .lowPower:
+            guard value <= 1 else { return unknown }
+            return sample(value == 1, value == 1 ? "Düşük güç modu açık" : "Düşük güç modu kapalı")
+        case .dailyRequests, .monthlyTokens:
+            guard let threshold = rule.threshold, rule.kind.validThreshold(threshold) else { return unknown }
+            return sample(value >= threshold, "\(rule.kind.label) · \(value) ≥ \(threshold) koşulu " + (value >= threshold ? "sağlandı" : "sağlanmadı"))
         case .monthlyRequests:
             guard let threshold = rule.threshold else { return unknown }
             return sample(value >= threshold, "Yerel sayaç \(value) API yanıtı · Uyarı eşiği ≥ \(threshold)")
@@ -91,6 +112,7 @@ struct AutomationRule: Codable, Identifiable, Equatable {
     var threshold: Int? = nil
     var summary: String {
         if let threshold {
+            if kind == .monthlyTokens || kind == .dailyRequests { return "\(kind.label) ≥ \(threshold)" }
             if kind == .battery { return "Pil ≤ %\(threshold)" }
             if kind == .monthlyRequests { return "Aylık API yanıtı ≥ \(threshold)" }
         }
@@ -123,8 +145,12 @@ enum AutomationClock {
         switch rule.kind {
         case .battery:
             guard (1...100).contains(rule.threshold ?? 0) else { return "Pil eşiği 1–100 arasında olmalı." }
+        case .dailyRequests:
+            guard rule.kind.validThreshold(rule.threshold ?? 0) else { return "Günlük eşik 1–10.000 arasında olmalı." }
+        case .monthlyTokens:
+            guard rule.kind.validThreshold(rule.threshold ?? 0) else { return "Token eşiği 1–1.000.000.000 arasında olmalı." }
         case .monthlyRequests:
-            guard (1...1_000_000).contains(rule.threshold ?? 0) else { return "Yanıt eşiği 1–1.000.000 arasında olmalı." }
+            guard rule.kind.validThreshold(rule.threshold ?? 0) else { return "Yanıt eşiği 1–1.000.000 arasında olmalı." }
         default:
             guard rule.threshold == nil else { return "Bu denetim eşik kullanmaz." }
         }

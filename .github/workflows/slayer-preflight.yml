@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Validate API gateway requests and catalogs
+        timeout-minutes: 7
         run: |
           kit=SlayerKit/Sources/SlayerKit
           swiftc -parse-as-library -swift-version 5 "$kit"/{AIClient,AIProvider,AIModelCatalog,AIReasoningPolicy}.swift Tests/GatewayFixtures.swift -o "$RUNNER_TEMP/gateway"
@@ -43,6 +44,8 @@ jobs:
           app=Apps/SlayerAI.swiftpm
           swiftc -parse-as-library -swift-version 5 "$app/AutomationCore.swift" Tests/AutomationCheckFixtures.swift -o "$RUNNER_TEMP/checks"
           "$RUNNER_TEMP/checks"
+          swiftc -parse-as-library -swift-version 5 "$app/AutomationCore.swift" Tests/AutomationFixtures.swift -o "$RUNNER_TEMP/clock"
+          "$RUNNER_TEMP/clock"
           kit=SlayerKit/Sources/SlayerKit
           { echo 'import Foundation'; sed -n '/^public struct AIEngineSettings:/,/^}/p' "$kit/AIEngine.swift"; } > "$RUNNER_TEMP/AIEngineSettings.swift"
           swiftc -parse-as-library -swift-version 5 "$kit/AIProvider.swift" "$RUNNER_TEMP/AIEngineSettings.swift" Tests/ProviderSwitchFixtures.swift -o "$RUNNER_TEMP/provider-switch"

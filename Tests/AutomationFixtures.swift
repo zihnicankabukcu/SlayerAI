@@ -26,6 +26,22 @@ import Foundation
         reminder.next = start.addingTimeInterval(60)
         precondition(AutomationClock.validate(reminder,now:start) == nil)
         precondition(!AutomationClock.eligible(reminder,now:start.addingTimeInterval(60)))
-        print("PASS · 15 automation clock, condition, persistence and recurrence assertions")
+        for kind in [AutomationKind.dailyRequests,.monthlyTokens] {
+            var check = AutomationRule(title:"Test",kind:kind,recurrence:.hourly,notify:.failure,next:start.addingTimeInterval(60),threshold:100)
+            precondition(AutomationClock.validate(check,now:start) == nil)
+            precondition(AutomationReading.evaluate(check,value:99).passed)
+            precondition(AutomationReading.evaluate(check,value:100).status == "WARN")
+            precondition(AutomationReading.evaluate(check,value:nil).status == "UNKNOWN")
+            let copy = try JSONDecoder().decode(AutomationRule.self,from:JSONEncoder().encode(check))
+            precondition(copy == check)
+            check.threshold = kind == .dailyRequests ? 10001 : 1000000001
+            precondition(AutomationClock.validate(check,now:start) != nil)
+        }
+        var power = AutomationRule(title:"Test",kind:.lowPower,recurrence:.daily,notify:.never,next:start.addingTimeInterval(60))
+        precondition(AutomationReading.evaluate(power,value:0).passed)
+        precondition(AutomationReading.evaluate(power,value:1).status == "WARN")
+        power.threshold = 1
+        precondition(AutomationClock.validate(power,now:start) != nil)
+        print("Automation fixtures passed")
     }
 }
