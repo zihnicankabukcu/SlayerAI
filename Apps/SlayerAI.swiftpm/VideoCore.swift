@@ -26,9 +26,13 @@ enum VideoCore {
             else { throw VideoProblem("Geçerli bir JPEG veya MP4 seç. En fazla 12 MB gönderebilirsin.") }
             let content = [["type":editing ? "video":"image", "mime_type":editing ? "video/mp4":"image/jpeg",
                             "data":data.base64EncodedString()], ["type":"text","text":text]]
-            body["input"] = [["type":"user_input", "content":content] as [String:Any]]
-            if editing { format = ["type":"video"] }
-            else { body["generation_config"] = ["video_config":["task":"image_to_video"]] }
+            if editing {
+                body["input"] = [["type":"user_input", "content":content] as [String:Any]]
+                format = ["type":"video"]
+            } else {
+                body["input"] = content
+                body["generation_config"] = ["video_config":["task":"image_to_video"]]
+            }
         }
         body["response_format"] = format
         var request = URLRequest(url: URL(string:"https://generativelanguage.googleapis.com/v1beta/interactions")!)

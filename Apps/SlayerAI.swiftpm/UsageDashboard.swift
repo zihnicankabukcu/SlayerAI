@@ -4,6 +4,8 @@ import SlayerKit
 struct UsageDashboard: View {
     @ObservedObject private var ai = AssistantAI.engine
     @EnvironmentObject private var library: Library
+    @AppStorage("slayer.monthly.enabled") private var enabled = false
+    @AppStorage("slayer.monthly.limit") private var limit = 1000
     @State private var scope = "month"
     private var rows: [AIUsageEvent] {
         scope == "month" ? ai.usageEvents.filter { Calendar.current.isDate($0.date, equalTo: Date(), toGranularity: .month) } : ai.usageEvents
@@ -17,6 +19,15 @@ struct UsageDashboard: View {
                 }.pickerStyle(.segmented)
                 Text(AIUsageEvent.report(rows)).font(.callout).textSelection(.enabled)
                 Text("Son 10.000 tamamlanan API adımı, bu cihaz ve bu uygulama. Eksik kullanım verisi sıfır tüketim demek değildir. Önceki derlemelerin geçmişi geri getirilemez. Sağlayıcı faturası değildir.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Cihazdaki aylık istek sınırı") {
+                Toggle("Sınıra ulaşınca dur", isOn:$enabled)
+                if enabled {
+                    Stepper("Ayda \(limit) istek", value:$limit, in:50...100000, step:50)
+                    ProgressView(value:Double(min(ai.monthlyAttempts,limit)), total:Double(limit))
+                    Text("Kalan · \(max(0,limit-ai.monthlyAttempts))")
+                }
+                Text("Bu ay \(ai.monthlyAttempts) model adımı. Yardımcı model, araç döngüleri ve yeni başarısız denemeler de sayılır. Görsel, video ve harici hizmetler hariç. Parasal harcama sınırı sağlamaz.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Sağlayıcı ve model") {
                 let groups = Dictionary(grouping: rows) { $0.provider.title + " · " + $0.model }

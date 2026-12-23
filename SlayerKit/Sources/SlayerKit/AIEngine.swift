@@ -41,6 +41,23 @@ public struct AIUsage: Codable, Equatable, Sendable {
     @Published public private(set) var status = ""
     @Published public private(set) var loadingModels = false
 
+    public var monthlyAttempts: Int {
+        let month = AIUsage.currentMonth
+        let recorded = usage.month == month ? usage.requests : 0
+        return max(recorded, UserDefaults.standard.integer(forKey: usageKey + ".attempts." + month))
+    }
+    private func reserveRequest() throws {
+        try Task.checkCancellation()
+        guard namespace == "assistant" else { return }
+        let defaults = UserDefaults.standard
+        let count = monthlyAttempts
+        let limit = defaults.integer(forKey:"slayer.monthly.limit")
+        if defaults.bool(forKey:"slayer.monthly.enabled"), count >= (limit > 0 ? limit : 1000) {
+            throw AIError.message("Aylık model isteği sınırına ulaştın. Kullanım ekranından değiştirebilirsin.")
+        }
+        defaults.set(count + 1, forKey:usageKey + ".attempts." + AIUsage.currentMonth)
+    }
+
     private let namespace: String
     private var settingsKey: String { "slayer.engine.\(namespace).v1" }
     private var usageKey: String { "slayer.engine.\(namespace).usage.v1" }
@@ -199,6 +216,7 @@ public struct AIUsage: Codable, Equatable, Sendable {
         let options = AIClient.Options(model: chosen, maxTokens: limit, effort: requestEffort(p, chosen, utility: utility))
         status = "\(chosen) yazıyor…"
         do {
+            try reserveRequest()
             let r = try await client.stream(system: system, messages: messages, options: options,
                                             onText: { onText(AITextTools.clean($0)) },
                                             shouldStop: { stopWhen?(AITextTools.clean($0)) ?? false })
@@ -242,6 +260,10 @@ public struct AIUsage: Codable, Equatable, Sendable {
                                                effort: effort,
                                                tools: allowedTools, noTools: finalStep)
                 let base = combined
+                guard namespace != "assistant" || (provider == p && model == chosen) else {
+                    throw AIError.message("Sağlayıcı veya model değişti. Sonraki adım gönderilmedi.")
+                }
+                try reserveRequest()
                 let r = try await client.stream(system: system, messages: convo, options: options,
                                                 onText: { partial in
                                                     let t = AITextTools.clean(partial)
