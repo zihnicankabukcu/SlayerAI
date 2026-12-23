@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Validate API gateway requests and catalogs
+        timeout-minutes: 7
         run: |
           kit=SlayerKit/Sources/SlayerKit
           swiftc -parse-as-library -swift-version 5 "$kit"/{AIClient,AIProvider,AIModelCatalog,AIReasoningPolicy}.swift Tests/GatewayFixtures.swift -o "$RUNNER_TEMP/gateway"
