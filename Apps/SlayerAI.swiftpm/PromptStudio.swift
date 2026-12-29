@@ -27,6 +27,11 @@ struct PromptStudio: View {
     private var dirty: Bool { draft != baseline }
     private var locked: Bool { busy || job != nil }
     private var changed: Bool { dirty || !result.isEmpty }
+    private var disclosure: String {
+        let fields = action == .ask ? "Amaç ve metin" : "Amaç, metin, sorular ve yanıtlar"
+        let destination = "\(ai.provider.title) · \(ai.model)"
+        return "\(fields) \(destination) modeline gönderilecek. Bir API isteği ücret doğurabilir. Sohbet geçmişi ve dosyalar eklenmez."
+    }
     var body: some View {
         List {
             Picker("Bölüm",selection:$tab) {
@@ -72,7 +77,7 @@ struct PromptStudio: View {
             Button("Gönder") { run() }
             Button("Vazgeç",role:.cancel) {}
         } message: {
-            Text("Amaç ve metin" + (action == .ask ? "" : ", sorular ve yanıtlar") + " " + ai.provider.title + " · " + ai.model + " modeline gönderilecek. Bir API isteği ücret doğurabilir. Sohbet geçmişi ve dosyalar eklenmez.")
+            Text(verbatim: disclosure)
         }
     }
 
@@ -127,8 +132,8 @@ struct PromptStudio: View {
             .disabled(!ComparisonCore.validQuestion(draft.text))
             if draft.text.utf8.count > 24000 { Text("Karşılaştırma sınırı 24.000 UTF-8 baytı.").font(.caption) }
             Button("Sohbet taslağına aktar") {
-                if runner.draftText == originalChatText && active == nil || runner.draftText.isEmpty { runner.draftText = draft.text; originalChatText = draft.text }
-                else if runner.draftText != draft.text { runner.draftText += "\n\n" + draft.text }
+                if (runner.draftText == originalChatText && active == nil) || runner.draftText.isEmpty { runner.draftText = draft.text; originalChatText = draft.text }
+                else if runner.draftText != draft.text && !runner.draftText.hasSuffix("\n\n" + draft.text) { runner.draftText += "\n\n" + draft.text }
                 status = "Taslağa aktarıldı. Mesaj gönderilmedi."
             }.disabled(!draft.hasText || runner.busy || runner.editingID != nil)
             if active != nil { Button("Yeni kopya kaydet") { save(copy:true) } }
