@@ -79,7 +79,7 @@ final class WorkspaceStore {
                     // Never seed an already populated or partially migrated folder.
                     if names.filter({ !$0.hasPrefix(".") }).isEmpty {
                         let local = localRoot
-                        for name in ["conversations", "files", "projects.json", "local-chat.json", "memory", "Media", "Agents", "profile.txt", "personality.txt"] {
+                        for name in ["conversations", "files", "projects.json", "local-chat.json", "memory", "Media", "Agents", "Prompts", "profile.txt", "personality.txt"] {
                             let from = local.appendingPathComponent(name)
                             if fm.fileExists(atPath: from.path) { try fm.copyItem(at: from, to: folder.appendingPathComponent(name)) }
                         }

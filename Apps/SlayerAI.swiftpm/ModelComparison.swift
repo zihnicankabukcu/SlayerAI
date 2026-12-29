@@ -11,6 +11,7 @@ private struct ModelChoice: Hashable, Identifiable, Sendable {
 struct ModelComparison: View {
     @ObservedObject var runner: ChatRunner
     let chatID: UUID
+    var initialQuestion: String? = nil
     @ObservedObject private var ai = AssistantAI.engine
     @Environment(\.dismiss) private var dismiss
     @State private var initialized = false
@@ -100,7 +101,7 @@ struct ModelComparison: View {
             left = models.first
             right = models.first { $0.provider != left?.provider } ?? models.dropFirst().first
             review = left
-            question = runner.draftText
+            question = initialQuestion ?? runner.draftText
         }
         .onDisappear { cancel() }
         .confirmationDialog(synthesis ? "Soruyu ve iki yanıtı paylaş?" : "Soruyu iki modele gönder?",isPresented:$confirm,titleVisibility:.visible) {

@@ -54,6 +54,7 @@ private struct ChatBody: View {
     @State private var capture = false
     @State private var studio = false
     @State private var aiVideo = false
+    @State private var promptStudio = false
     @State private var comparing = false
     @State private var finding = false
     @AppStorage("chat.appearance") private var appearance = "Okyanus"
@@ -149,6 +150,7 @@ private struct ChatBody: View {
                 catch { notice = error.localizedDescription }
             }.ignoresSafeArea()
         }
+        .sheet(isPresented: $promptStudio) { NavigationStack { PromptStudio(runner:runner, chatID:conversationID) } }
         .sheet(isPresented: $comparing) { NavigationStack { ModelComparison(runner:runner, chatID:conversationID) } }
         .sheet(isPresented: $finding) { NavigationStack { PassageSearch(runner:runner, chatID:conversationID) } }
         .sheet(isPresented: $aiVideo) { NavigationStack { AIVideoView(runner: runner) } }
@@ -340,6 +342,7 @@ private struct ChatBody: View {
                 Button("Ayarları aç") { app.settingsOpen = true }.buttonStyle(.borderedProminent)
             }
             LazyVGrid(columns:[GridItem(.adaptive(minimum:136,maximum:280),spacing:12)],spacing:12) {
+                shortcut("Prompt Studio","wand.and.stars",.indigo) { promptStudio = true }
                 shortcut("Model karşılaştır","rectangle.split.2x1",.cyan) { comparing = true }
                 shortcut("Dosyalarda ara","doc.text.magnifyingglass",.mint) { finding = true }
                 shortcut("Video oluştur","film.stack",.purple) { aiVideo = true }
@@ -406,6 +409,7 @@ private struct ChatBody: View {
                         if imageTool && ai.hasKey(.openai) && prompt.isEmpty {
                             Button { prompt = "Görsel oluştur: " } label: { Label("Görsel oluştur", systemImage: "photo.badge.plus") }
                         }
+                        Button { promptStudio = true } label: { Label("Prompt Studio",systemImage:"wand.and.stars") }
                         Button { comparing = true } label: { Label("Model karşılaştır",systemImage:"rectangle.split.2x1") }
                         Button { finding = true } label: { Label("Dosyalarda ara",systemImage:"doc.text.magnifyingglass") }
                         Button { importing = true } label: { Label("Dosya", systemImage: "paperclip") }

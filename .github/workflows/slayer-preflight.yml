@@ -16,6 +16,15 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
+      - name: Verify prompt drafts, version restore and request limits
+        run: |
+          swiftc -parse-as-library -swift-version 5 Apps/SlayerAI.swiftpm/PromptCore.swift Tests/PromptStudioFixtures.swift -o "$RUNNER_TEMP/prompts"
+          "$RUNNER_TEMP/prompts"
+      - name: Verify historical tool availability and legacy chat decoding
+        run: |
+          app=Apps/SlayerAI.swiftpm
+          swiftc -parse-as-library -swift-version 5 "$app"/{Models,DynamicInterface,ScientificExpression}.swift Tests/TurnCapabilitiesFixtures.swift -o "$RUNNER_TEMP/turns"
+          "$RUNNER_TEMP/turns"
       - name: Validate API gateway requests and catalogs
         timeout-minutes: 7
         run: |
