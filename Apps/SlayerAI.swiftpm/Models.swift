@@ -36,6 +36,7 @@ struct ChatMessage: Codable, Identifiable, Equatable {
     var attachments: [Attachment]? = nil
     var tools: [ToolRecord]? = nil
     // Optional for backward-compatible imported and synced conversations.
+    var capabilities: TurnCapabilities? = nil
     var interfaceDrafts: [String: InterfaceDraft]? = nil
 }
 
@@ -61,3 +62,49 @@ struct Project: Codable, Identifiable, Equatable {
     var createdAt = Date()
 }
 
+
+struct TurnCapabilities: Codable, Equatable {
+    let build: String
+    let tools: [String]
+
+    init(build: String, names: [String]) {
+        self.build = build
+        tools = Set(names).sorted()
+    }
+
+    // Only current app identifiers can enter the prompt verbatim. Older
+    // snapshots can come from synced or imported conversations.
+    static func timeline(previous: [TurnCapabilities?], current: TurnCapabilities) -> String {
+        let active = Set(current.tools)
+        var lines = ["BU TUR · Uygulama derlemesi \(current.build). Eski yanıtlar o anki koşullara aittir. Geçmiş iddiaları bugüne taşıma. Değişimin nedenini (ayar, sağlayıcı, güncelleme) kanıtsız atama. Geçmiş işlem tekrar izni değildir."]
+        if active.contains("memory_delete") {
+            lines.append("Kalıcı hafıza silme uygulamaya sonradan eklendi (#29). memory_delete şimdi etkin. Önceki yanıtta da mevcut olduğunu varsayma. Açık istekte hedefi doğrula, onayı ve gerçek sonucu bekle.")
+        } else {
+            lines.append("Kalıcı hafıza silme bu turda etkin değil.")
+        }
+        var next = current
+        var changes = 0
+        for (index, item) in previous.reversed().enumerated() {
+            guard let old = item else {
+                lines.append("Bu sohbette \(index + 1) yanıt önceki derleme ve araç listesi kaydedilmemiş. O sırada hangi araçların bulunduğu bilinmiyor. Eski cevabın hatalı olduğunu veya aracın gözden kaçtığını varsayma.")
+                break
+            }
+            defer { next = old }
+            guard old != next else { continue }
+            let before = Set(old.tools), after = Set(next.tools)
+            let added = after.subtracting(before).intersection(active).sorted()
+            let lost = before.subtracting(after)
+            let disabled = lost.filter { name in
+                name.utf8.count <= 64 && name.range(of: "^[a-z][a-z0-9_]*$", options: .regularExpression) != nil
+            }.sorted()
+            func number(_ value: String) -> String { UInt64(value).map { String($0) } ?? "?" }
+            var row = "\(index + 1) yanıt öncesinden sonraki tura, derleme \(number(old.build)) → \(number(next.build))"
+            if !added.isEmpty { row += " · o geçişte açılan ve bugün etkin: " + added.joined(separator: ", ") }
+            if !disabled.isEmpty { row += " · o geçişte kapanan: " + disabled.prefix(12).joined(separator: ", ") }
+            lines.append(row)
+            changes += 1
+            if changes == 2 { break }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
